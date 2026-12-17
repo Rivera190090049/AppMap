@@ -219,3 +219,6 @@ html, body { background: #0d1626; }
 #sheetwrap { z-index: 2000; pointer-events: none; }
 #sheetwrap > * { position: absolute; pointer-events: auto; }
 #sheetwrap > #backdrop { inset: 0; }
+.leaflet-bottom.leaflet-left { bottom: calc(var(--sb) + 64px); }
+.leaflet-control-attribution { font-size: 9px; background: rgba(255,255,255,.7) !important; max-width: 60vw; }
+#mapscreen > #scale { bottom: calc(var(--sb) + 92px); }

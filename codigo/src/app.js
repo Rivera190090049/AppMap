@@ -97,7 +97,99 @@ function insideMap(px, py, margin = 0) {
   return S.current && px >= -margin && py >= -margin && px <= S.current.w + margin && py <= S.current.h + margin;
 }
 
+// ------------------------------------------------------------------ Mapas online (satélite etc.)
+// Coordenadas internas = pixels Web Mercator no zoom 0 (0–256), então o zoom do Leaflet = zoom do tile.
+const ONLINE_SOURCES = {
+  esri: {
+    name: 'Satélite (Esri)', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    maxNative: 19, attribution: 'Imagens © Esri, Maxar, Earthstar Geographics e colaboradores',
+    labels: 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+  },
+  topo: { name: 'Topográfico (OpenTopoMap)', url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', maxNative: 17, attribution: '© OpenStreetMap, SRTM · estilo © OpenTopoMap (CC-BY-SA)' },
+  osm: { name: 'Ruas (OpenStreetMap)', url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', maxNative: 19, attribution: '© colaboradores do OpenStreetMap' },
+};
+const WEB_R = 256 / (2 * Math.PI);
+function onlineTransform() {
+  const toPix = (lon, lat) => {
+    const la = Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI / 180;
+    return [128 + lon * 256 / 360, 128 - WEB_R * Math.log(Math.tan(Math.PI / 4 + la / 2))];
+  };
+  const toLonLat = (px, py) => [(px - 128) * 360 / 256, (2 * Math.atan(Math.exp((128 - py) / WEB_R)) - Math.PI / 2) * 180 / Math.PI];
+  return {
+    toPix, toLonLat, online: true,
+    get mPerPx() {
+      const [, lat] = toLonLat(0, ll2pix(lmap.getCenter())[1]);
+      return 156543.03392 * Math.cos(lat * Math.PI / 180);
+    },
+  };
+}
+const tfFor = m => (m.online ? onlineTransform() : mapTransform(m));
+let onlineLayers = [];
+const attribution = L.control.attribution({ prefix: false, position: 'bottomleft' });
+
+function newOnlineMap() {
+  openSheet(`
+    <div class="sheet-head"><h2>Novo mapa online</h2><button class="x" data-close>✕</button></div>
+    <p class="hint">Carrega a imagem pela internet. As áreas que você olhar ficam guardadas no iPhone e continuam aparecendo sem sinal, nos mesmos zooms que você usou.</p>
+    <ul class="menu">
+      <li><button data-src="esri-labels">🛰️ Satélite com nomes de lugares</button></li>
+      <li><button data-src="esri">🛰️ Satélite</button></li>
+      <li><button data-src="topo">⛰️ Topográfico (curvas de nível)</button></li>
+      <li><button data-src="osm">🛣️ Ruas</button></li>
+    </ul>`);
+  $('#sheet').querySelectorAll('[data-src]').forEach(b => (b.onclick = async () => {
+    const [src, lab] = b.dataset.src.split('-');
+    const rec = {
+      id: uid(), online: src, labels: !!lab, name: ONLINE_SOURCES[src].name + (lab ? ' + nomes' : ''),
+      w: 256, h: 256, source: 'Online', created: new Date().toISOString(),
+    };
+    await db.put('maps', rec);
+    S.maps.push(rec);
+    closeSheet();
+    openMap(rec);
+  }));
+}
+
+function chooseImport() {
+  openSheet(`
+    <div class="sheet-head"><h2>Adicionar mapa</h2><button class="x" data-close>✕</button></div>
+    <ul class="menu">
+      <li><button data-a="file">📄 Importar GeoPDF ou GeoTIFF</button></li>
+      <li><button data-a="online">🛰️ Mapa online (satélite, topográfico, ruas)</button></li>
+    </ul>`);
+  $('#sheet').querySelector('[data-a=file]').onclick = () => { closeSheet(); $('#lib-file').click(); };
+  $('#sheet').querySelector('[data-a=online]').onclick = newOnlineMap;
+}
+
 async function openMap(rec) {
+  onlineLayers.forEach(l => lmap.removeLayer(l)); onlineLayers = [];
+  lmap.removeControl(attribution);
+  if (rec?.online) {
+    if (S.overlay) { lmap.removeLayer(S.overlay); S.overlay = null; }
+    if (S.overlayUrl) { URL.revokeObjectURL(S.overlayUrl); S.overlayUrl = null; }
+    S.current = rec;
+    S.tf = onlineTransform();
+    $('#map-title').textContent = rec.name;
+    $('#library').hidden = true;
+    const src = ONLINE_SOURCES[rec.online];
+    const world = L.latLngBounds(pix2ll(0, 256), pix2ll(256, 0));
+    const opts = { tileSize: 256, minZoom: 2, maxZoom: 21, maxNativeZoom: src.maxNative, noWrap: true, bounds: world, crossOrigin: 'anonymous', subdomains: 'abc', attribution: src.attribution, keepBuffer: 4 };
+    onlineLayers.push(L.tileLayer(src.url, opts).addTo(lmap));
+    if (rec.labels && src.labels) onlineLayers.push(L.tileLayer(src.labels, { ...opts, attribution: '' }).addTo(lmap));
+    attribution.addTo(lmap);
+    lmap.setMinZoom(2); lmap.setMaxZoom(21);
+    lmap.setMaxBounds(world);
+    const g = S.gps || S.points[S.points.length - 1];
+    if (rec.view) lmap.setView(pix2ll(...S.tf.toPix(rec.view[0], rec.view[1])), rec.view[2]);
+    else if (g) lmap.setView(pix2ll(...S.tf.toPix(g.lon, g.lat)), 15);
+    else lmap.setView(pix2ll(...S.tf.toPix(-47.9, -15.8)), 4);
+    S.settings.lastMapId = rec.id;
+    saveSettings();
+    renderPoints(); renderTracks(); renderGps(); updateScale();
+    if (S.measure) setMeasure(false);
+    updateCoordPill();
+    return;
+  }
   if (S.overlay) { lmap.removeLayer(S.overlay); S.overlay = null; }
   if (S.overlayUrl) { URL.revokeObjectURL(S.overlayUrl); S.overlayUrl = null; }
   S.current = rec;
@@ -141,6 +233,14 @@ function updateScale() {
   el.textContent = m >= 1000 ? `${m / 1000} km` : `${m} m`;
 }
 lmap.on('zoomend', updateScale);
+lmap.on('moveend', () => {
+  if (!S.current?.online) return;
+  updateScale();
+  const [lon, lat] = S.tf.toLonLat(...ll2pix(lmap.getCenter()));
+  S.current.view = [lon, lat, lmap.getZoom()];
+  clearTimeout(lmap._saveView);
+  lmap._saveView = setTimeout(() => db.put('maps', S.current), 1500);
+});
 
 // ------------------------------------------------------------------ Pontos
 
@@ -513,6 +613,7 @@ function askCrs(file, msg) {
 
 function containsGps(rec) {
   if (!S.gps) return false;
+  if (rec.online) return false;
   const [px, py] = mapTransform(rec).toPix(S.gps.lon, S.gps.lat);
   return px >= 0 && py >= 0 && px <= rec.w && py <= rec.h;
 }
@@ -1159,7 +1260,7 @@ function baseMapBanner() {
 function bindBanner() {
   $('#open-base').onclick = () => {
     const last = S.maps.find(m => m.id === S.settings.lastMapId) || S.maps[0];
-    if (last) openMap(last); else $('#lib-file').click();
+    if (last) openMap(last); else chooseImport();
   };
 }
 
@@ -1195,13 +1296,14 @@ function renderMapsTab() {
   bindBanner();
   el.querySelectorAll('[data-more]').forEach(b => (b.onclick = () => mapActions(S.maps.find(x => x.id === b.dataset.more))));
   // Gera miniaturas que faltam (mapas importados antes desta versão)
-  S.maps.filter(m => !m.thumb && !m._thumbTried).forEach(async m => {
+  S.maps.filter(m => m.blob && !m.thumb && !m._thumbTried).forEach(async m => {
     m._thumbTried = true;
     try { m.thumb = await makeThumb(m.blob); await db.put('maps', { ...m, _thumbTried: undefined }); if (!$('#library').hidden && S.libTab === 'maps') renderMapsTab(); } catch { /* ignora */ }
   });
 }
 
 function countPointsIn(m) {
+  if (m.online) return S.points.length;
   const tf = mapTransform(m);
   let n = 0;
   for (const p of S.points) {
@@ -1221,8 +1323,8 @@ function mapActions(m) {
       <li><button data-a="xlsx">📊 Tabela dos pontos deste mapa (Excel)</button></li>
       <li><button data-a="del" class="danger-text">🗑 Remover mapa</button></li>
     </ul>
-    <p class="hint">${m.source} · ${m.w}×${m.h} px · importado em ${fmtDate(m.created)}</p>`);
-  const pts = () => { const tf = mapTransform(m); return S.points.filter(p => { const [x, y] = tf.toPix(p.lon, p.lat); return x >= 0 && y >= 0 && x <= m.w && y <= m.h; }); };
+    <p class="hint">${m.online ? 'Mapa online · ' + esc(ONLINE_SOURCES[m.online].attribution) : `${m.source} · ${m.w}×${m.h} px`} · criado em ${fmtDate(m.created)}</p>`);
+  const pts = () => { if (m.online) return S.points; const tf = mapTransform(m); return S.points.filter(p => { const [x, y] = tf.toPix(p.lon, p.lat); return x >= 0 && y >= 0 && x <= m.w && y <= m.h; }); };
   const fname = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '_');
   const act = {
     open: () => openMap(m),
@@ -1328,7 +1430,7 @@ function layerActions(l) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.8.1';
+const APP_VERSION = '0.9.0';
 
 async function init() {
   $('#btn-menu').onclick = showMenu;
@@ -1346,7 +1448,7 @@ async function init() {
     else if (b.dataset.view === 'campo') showCampo();
     else showSettings();
   }));
-  $('#lib-add').onclick = () => (S.libTab === 'layers' ? newLayer() : $('#lib-file').click());
+  $('#lib-add').onclick = () => (S.libTab === 'layers' ? newLayer() : chooseImport());
   $('#lib-file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importMapFile(f); };
   document.querySelectorAll('#library .seg button').forEach(b => (b.onclick = () => showLibrary(b.dataset.tab)));
   $('#btn-follow').onclick = () => setFollow(!S.follow);
