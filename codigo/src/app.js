@@ -45,7 +45,8 @@ const DEFAULT_SETTINGS = {
   lastMapId: null,
   lastBackup: null,
   defaultType: 'afloramento',
-  naming: 'seq',
+  naming: 'dia',
+  coordFmt: 'utm',
   startDate: null,
 };
 
@@ -119,6 +120,8 @@ async function openMap(rec) {
   renderTracks();
   renderGps();
   updateScale();
+  if (S.measure) setMeasure(false);
+  updateCoordPill();
 }
 
 // ------------------------------------------------------------------ Escala
@@ -195,6 +198,8 @@ function mappingDay(date = new Date()) {
 
 // Numeração "dia.ponto", contada separadamente para cada tipo (cor) de marcador.
 function autoName(type) {
+  // Sem data de início, o primeiro ponto define hoje como dia 1.
+  if (!S.settings.startDate) { S.settings.startDate = new Date().toLocaleDateString('sv-SE'); saveSettings(); }
   const day = mappingDay();
   const prefix = TYPES[type]?.prefix || '';
   const re = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${day}\\.(\\d+)$`, 'i');
@@ -363,7 +368,7 @@ function renderGps() {
   const info = $('#info');
   const g = S.gps;
   if (!g) { info.innerHTML = recInfoHtml() + '<span class="muted">Aguardando GPS…</span>'; bindTargetStop(); return; }
-  let html = recInfoHtml() + `${fmtCoords(g.lon, g.lat)}<br>±${Math.round(g.acc)} m${g.alt != null ? ` · Alt. ${Math.round(g.alt)} m` : ''}`;
+  let html = recInfoHtml() + `<span class="gps-line">GPS ±${Math.round(g.acc)} m${g.alt != null ? ` · Alt. ${Math.round(g.alt)} m` : ''}</span>`;
   if (S.target) {
     const d = distance(g.lon, g.lat, S.target.lon, S.target.lat);
     const b = bearing(g.lon, g.lat, S.target.lon, S.target.lat);
@@ -785,6 +790,105 @@ function toast(msg) {
 function showBusy(html) { $('#busy-msg').innerHTML = html; $('#busy').hidden = false; }
 function hideBusy() { $('#busy').hidden = true; }
 
+// ------------------------------------------------------------------ Mira central, coordenadas e medida
+
+function centerLonLat() {
+  if (!S.tf) return null;
+  const [px, py] = ll2pix(lmap.getCenter());
+  return S.tf.toLonLat(px, py);
+}
+function fmtPill(lon, lat) {
+  if (S.settings.coordFmt === 'dd') return `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+  const u = lonLatToUtm(lon, lat);
+  return `${u.zone}${u.south ? 'S' : 'N'} ${Math.round(u.e)} E ${Math.round(u.n)} N`;
+}
+function updateCoordPill() {
+  const c = centerLonLat();
+  $('#coordpill').textContent = c ? fmtPill(c[0], c[1]) : '—';
+}
+lmap.on('move', updateCoordPill);
+
+function coordActions() {
+  const c = centerLonLat();
+  if (!c) return;
+  const [lon, lat] = c;
+  openSheet(`
+    <div class="sheet-head"><h2>Mira</h2><button class="x" data-close>✕</button></div>
+    <div class="coords">${fmtCoords(lon, lat)}</div>
+    <ul class="menu">
+      <li><button data-a="point">📍 Marcar ponto na mira</button></li>
+      <li><button data-a="copy">📋 Copiar coordenada</button></li>
+      <li><button data-a="fmt">🔁 Mostrar em ${S.settings.coordFmt === 'dd' ? 'UTM' : 'graus decimais'}</button></li>
+    </ul>`);
+  const act = {
+    point: () => editPoint(newPoint(lon, lat), true),
+    copy: async () => { try { await navigator.clipboard.writeText(fmtPill(lon, lat)); toast('Coordenada copiada'); } catch { toast(fmtPill(lon, lat)); } closeSheet(); },
+    fmt: () => { S.settings.coordFmt = S.settings.coordFmt === 'dd' ? 'utm' : 'dd'; saveSettings(); updateCoordPill(); closeSheet(); },
+  };
+  $('#sheet').querySelectorAll('[data-a]').forEach(b => (b.onclick = act[b.dataset.a]));
+}
+
+// Régua: toque no mapa para acrescentar vértices.
+const measureLine = L.polyline([], { color: '#c9ad74', weight: 3, dashArray: '6 5', interactive: false }).addTo(lmap);
+const measureDots = L.layerGroup().addTo(lmap);
+function setMeasure(on) {
+  S.measure = on ? [] : null;
+  $('#measurebar').hidden = !on;
+  $('#btn-measure').classList.toggle('on', on);
+  measureLine.setLatLngs([]); measureDots.clearLayers();
+  updateMeasure();
+}
+function updateMeasure() {
+  if (!S.measure) return;
+  let d = 0;
+  for (let i = 1; i < S.measure.length; i++) d += distance(S.measure[i - 1][0], S.measure[i - 1][1], S.measure[i][0], S.measure[i][1]);
+  measureLine.setLatLngs(S.measure.map(p => pix2ll(...S.tf.toPix(p[0], p[1]))));
+  measureDots.clearLayers();
+  S.measure.forEach(p => measureDots.addLayer(L.circleMarker(pix2ll(...S.tf.toPix(p[0], p[1])), { radius: 5, color: '#14213a', weight: 2, fillColor: '#e2cda0', fillOpacity: 1, interactive: false })));
+  let txt = S.measure.length < 2 ? 'Toque no mapa para marcar os pontos da medida' : `Distância: ${fmtDist(d)}`;
+  if (S.measure.length >= 2) {
+    const a = S.measure[S.measure.length - 2], b = S.measure[S.measure.length - 1];
+    txt += ` · último trecho rumo ${Math.round(bearing(a[0], a[1], b[0], b[1]))}°`;
+  }
+  $('#measure-total').textContent = txt;
+}
+lmap.on('click', e => {
+  if (!S.measure || !S.tf) return;
+  S.measure.push(S.tf.toLonLat(...ll2pix(e.latlng)));
+  updateMeasure();
+});
+
+function quickLayers() {
+  openSheet(`
+    <div class="sheet-head"><h2>Camadas</h2><button class="x" data-close>✕</button></div>
+    <ul class="layers">${S.layers.map(l => {
+      const n = S.points.filter(p => p.layer === l.id).length, nt = S.tracks.filter(t => t.layer === l.id).length;
+      return `<li><button class="eye ${l.visible ? 'on' : ''}" data-eye="${l.id}">${l.visible ? '👁' : '◌'}</button>
+        <div class="li-main" data-act="${l.id}"><b>${esc(l.name)}</b>${l.id === activeLayerId() ? ' <span class="pill">ativa</span>' : ''}<small>${n} pontos${nt ? ` · ${nt} caminhamentos` : ''} · toque para ativar</small></div></li>`;
+    }).join('')}</ul>
+    <label class="check"><input type="checkbox" id="lbl-toggle" ${S.settings.showLabels ? 'checked' : ''}> Mostrar nomes dos pontos</label>
+    <button class="btn" id="layers-manage">Gerenciar camadas</button>`);
+  const sh = $('#sheet');
+  sh.querySelectorAll('[data-eye]').forEach(b => (b.onclick = async () => {
+    const l = S.layers.find(x => x.id === b.dataset.eye); l.visible = !l.visible;
+    await saveLayers(); renderPoints(); renderTracks(); quickLayers();
+  }));
+  sh.querySelectorAll('[data-act]').forEach(b => (b.onclick = async () => {
+    S.settings.activeLayer = b.dataset.act; await saveSettings(); quickLayers(); toast('Novos pontos vão para esta camada');
+  }));
+  $('#lbl-toggle').onchange = async e => { S.settings.showLabels = e.target.checked; await saveSettings(); renderPoints(); };
+  $('#layers-manage').onclick = () => showLibrary('layers');
+}
+
+function quickMaps() {
+  openSheet(`
+    <div class="sheet-head"><h2>Trocar de mapa</h2><button class="x" data-close>✕</button></div>
+    <ul class="list">${S.maps.map(m => `<li class="${S.current?.id === m.id ? 'active' : ''}"><div class="li-main" data-open="${m.id}"><b>${esc(m.name)}</b><small>${m.source}${containsGps(m) ? ' · <span class="here">📍 você está aqui</span>' : ''}</small></div></li>`).join('')}</ul>
+    <button class="btn" id="maps-lib">Abrir a biblioteca</button>`);
+  $('#sheet').querySelectorAll('[data-open]').forEach(el => (el.onclick = () => { closeSheet(); openMap(S.maps.find(m => m.id === el.dataset.open)); }));
+  $('#maps-lib').onclick = () => showLibrary('maps');
+}
+
 // ------------------------------------------------------------------ Caminhamento (trilhas)
 
 const tracksLayer = L.layerGroup().addTo(lmap);
@@ -1004,29 +1108,74 @@ function thumbUrl(m) {
 
 function showLibrary(tab = S.libTab) {
   S.libTab = tab;
+  S.libView = 'library';
   closeSheet();
   $('#library').hidden = false;
+  $('#library').classList.remove('campo');
+  $('#lib-title').textContent = 'Biblioteca';
+  document.querySelectorAll('#library .tabbar button').forEach(b => b.classList.toggle('on', b.dataset.view === 'library'));
   document.querySelectorAll('#library .seg button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   $('#lib-add').setAttribute('aria-label', tab === 'layers' ? 'Nova camada' : 'Importar mapa');
   tab === 'layers' ? renderLayersTab() : renderMapsTab();
 }
 
+function showCampo() {
+  S.libView = 'campo';
+  closeSheet();
+  $('#library').classList.add('campo');
+  $('#lib-title').textContent = 'Campo';
+  document.querySelectorAll('#library .tabbar button').forEach(b => b.classList.toggle('on', b.dataset.view === 'campo'));
+  const g = S.gps;
+  const pts = sortPointsByName(S.points).map(p => {
+    const d = g ? distance(g.lon, g.lat, p.lon, p.lat) : null;
+    return `<li><div class="li-main" data-pt="${p.id}"><span class="sym">${markerSvg(p.type, 18)}</span><b>${esc(p.name)}</b>
+      <small>${esc(TYPES[p.type]?.label || '')}${p.lithology ? ' · ' + esc(p.lithology) : ''}${d != null ? ' · ' + fmtDist(d) : ''}</small></div></li>`;
+  }).join('');
+  const trs = [...S.tracks].sort((a, b) => (a.created < b.created ? 1 : -1)).map(t => `
+    <li><div class="li-main" data-tr="${t.id}"><b>🥾 ${esc(t.name)}</b><small>${fmtDist(t.dist)} · ↑${Math.round(t.gain || 0)} ↓${Math.round(t.loss || 0)} m</small></div></li>`).join('');
+  $('#lib-content').innerHTML = `
+    <div class="campo-stats"><div><b>${S.points.length}</b><small>pontos</small></div><div><b>${S.tracks.length}</b><small>caminhamentos</small></div><div><b>Dia ${mappingDay()}</b><small>de mapeamento</small></div></div>
+    <button class="btn primary" id="campo-export">Exportar e backup</button>
+    <h3 class="lib-h3">Pontos</h3><ul class="list">${pts || '<li class="muted">Nenhum ponto ainda.</li>'}</ul>
+    <h3 class="lib-h3">Caminhamentos</h3><ul class="list">${trs || '<li class="muted">Nenhum caminhamento. No mapa, toque em ⏺ para gravar.</li>'}</ul>`;
+  $('#campo-export').onclick = showExport;
+  document.querySelectorAll('#lib-content [data-pt]').forEach(el => (el.onclick = () => editPoint(S.points.find(p => p.id === el.dataset.pt))));
+  document.querySelectorAll('#lib-content [data-tr]').forEach(el => (el.onclick = () => showTrack(S.tracks.find(t => t.id === el.dataset.tr))));
+}
+
+function sortPointsByName(points) {
+  return [...points].sort((a, b) => String(a.name).localeCompare(String(b.name), 'pt-BR', { numeric: true }));
+}
+
 function fmtDate(iso) { return iso ? new Date(iso).toLocaleDateString('pt-BR') : ''; }
 
-const HERO = `<div class="hero"><img src="logo.jpg" alt=""><div><b>App Map</b><small>Mapeamento geológico de campo · funciona sem internet</small></div></div>`;
+const STAR = '<svg viewBox="0 0 24 24" width="34" height="34"><path d="M12 1l2 9 9 2-9 2-2 9-2-9-9-2 9-2z" fill="#c9ad74"/><path d="M12 1l2 9-2 2zM23 12l-9 2-2-2zM12 23l-2-9 2-2zM1 12l9-2 2 2z" fill="#f3ecdc" opacity=".55"/></svg>';
+const ICON_MAP_SM = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></svg>';
+
+function baseMapBanner() {
+  const last = S.maps.find(m => m.id === S.settings.lastMapId) || [...S.maps].sort((a, b) => ((b.opened || b.created) > (a.opened || a.created) ? 1 : -1))[0];
+  return `<div class="banner"><button class="banner-btn" id="open-base">${ICON_MAP_SM}<span>${last ? 'Abrir mapa base' : 'Importar mapa base'}</span><b>›</b></button>${last ? `<small class="banner-name">${esc(last.name)}</small>` : ''}</div>`;
+}
+function bindBanner() {
+  $('#open-base').onclick = () => {
+    const last = S.maps.find(m => m.id === S.settings.lastMapId) || S.maps[0];
+    if (last) openMap(last); else $('#lib-file').click();
+  };
+}
 
 function renderMapsTab() {
   const el = $('#lib-content');
   if (!S.maps.length) {
-    el.innerHTML = `${HERO}<div class="lib-empty">${ICON_MAP}<h2>Nenhum mapa ainda</h2>
-      <p>Toque em ＋ para importar um GeoPDF ou GeoTIFF. Cada mapa fica guardado no iPhone e funciona sem internet.</p>
-      <button class="btn primary" id="lib-empty-add">Importar mapa</button></div>`;
-    $('#lib-empty-add').onclick = () => $('#lib-file').click();
+    el.innerHTML = `${baseMapBanner()}<div class="lib-empty"><img src="emptyart.png" alt="">
+      <h2>Esta biblioteca está vazia</h2>
+      <p>Toque no botão de ＋ para enviar mapas em GeoPDF ou GeoTIFF. Eles ficam guardados no iPhone e funcionam sem internet.</p>
+      <div class="divider"><span></span>${STAR}<span></span></div></div>`;
+    bindBanner();
     return;
   }
   const here = new Set(S.maps.filter(containsGps).map(m => m.id));
   const list = [...S.maps].sort((a, b) => (here.has(b.id) - here.has(a.id)) || ((b.opened || b.created) > (a.opened || a.created) ? 1 : -1));
-  el.innerHTML = `${HERO}<div class="cards">${list.map(m => {
+  el.innerHTML = `${baseMapBanner()}<div class="cards">${list.map(m => {
     const url = thumbUrl(m);
     return `<article class="card" data-open="${m.id}">
       <div class="thumb" ${url ? `style="background-image:url(${url})"` : ''}>${url ? '' : ICON_MAP}
@@ -1043,6 +1192,7 @@ function renderMapsTab() {
     db.put('maps', m);
     openMap(m);
   }));
+  bindBanner();
   el.querySelectorAll('[data-more]').forEach(b => (b.onclick = () => mapActions(S.maps.find(x => x.id === b.dataset.more))));
   // Gera miniaturas que faltam (mapas importados antes desta versão)
   S.maps.filter(m => !m.thumb && !m._thumbTried).forEach(async m => {
@@ -1178,13 +1328,24 @@ function layerActions(l) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.6.0';
+const APP_VERSION = '0.8.0';
 
 async function init() {
   $('#btn-menu').onclick = showMenu;
+  $('#btn-maps').onclick = quickMaps;
+  $('#btn-layers').onclick = quickLayers;
+  $('#coordpill').onclick = coordActions;
+  $('#btn-measure').onclick = () => setMeasure(!S.measure);
+  $('#measure-undo').onclick = () => { if (S.measure?.length) { S.measure.pop(); updateMeasure(); } };
+  $('#measure-done').onclick = () => setMeasure(false);
   $('#btn-back').onclick = () => showLibrary();
   $('#map-title').onclick = () => showLibrary();
   $('#lib-menu').onclick = showMenu;
+  document.querySelectorAll('#library .tabbar button').forEach(b => (b.onclick = () => {
+    if (b.dataset.view === 'library') showLibrary();
+    else if (b.dataset.view === 'campo') showCampo();
+    else showSettings();
+  }));
   $('#lib-add').onclick = () => (S.libTab === 'layers' ? newLayer() : $('#lib-file').click());
   $('#lib-file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importMapFile(f); };
   document.querySelectorAll('#library .seg button').forEach(b => (b.onclick = () => showLibrary(b.dataset.tab)));
@@ -1196,6 +1357,7 @@ async function init() {
 
   const saved = await db.get('settings', 'main');
   if (saved) S.settings = { ...DEFAULT_SETTINGS, ...saved };
+  if (!S.settings.namingV2) { S.settings.naming = 'dia'; S.settings.namingV2 = true; }
   rebuildTypes();
   renderQuick();
   S.maps = await db.getAll('maps');
