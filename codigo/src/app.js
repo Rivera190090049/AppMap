@@ -3,6 +3,7 @@ import { db, uid } from './db.js';
 import { loadMapFile, CrsNeeded } from './loaders.js';
 import { mapTransform, lonLatToUtm, distance, bearing, parseCrs, fitAffine, applyAffine } from './georef.js';
 import * as EX from './export.js';
+import { STRUCT_KINDS, fmtStruct, strikeOf, parseStruct, deviceAxes, planeFromNormal, lineFromAxis, meanVec } from './structs.js';
 const { toGPX, shareOrDownload } = EX;
 import { makeZip } from './zip.js';
 
@@ -15,13 +16,14 @@ function withPhotos(points) {
       _photoFiles: phs.map((ph, i) => ({ ph, file: `files/${safeName(p.name)}_F${i + 1}.jpg`, label: `F${i + 1} · visada ${fmtAz(ph.azimuth)}` })) };
   });
 }
-const toGeoJSON = (pts, T) => EX.toGeoJSON(withPhotos(pts), T);
+const fx = fts => fts.map(f => ({ ...f, _typeLabel: FEATURE_TYPES[f.ftype]?.label || f.ftype, _summary: featureSummary(f), _color: featureStyle(f).color }));
+const toGeoJSON = (pts, T, fts = []) => EX.toGeoJSON(withPhotos(pts), T, fx(fts));
 const toCSV = (pts, T) => EX.toCSV(withPhotos(pts), T);
 const toXLSX = (pts, T) => EX.toXLSX(withPhotos(pts), T);
-const toKML = (pts, T, trs = []) => EX.toKML(withPhotos(pts), T, trs);
-async function toKMZ(pts, T, trs = []) {
+const toKML = (pts, T, trs = [], fts = []) => EX.toKML(withPhotos(pts), T, trs, fx(fts));
+async function toKMZ(pts, T, trs = [], fts = []) {
   const wp = withPhotos(pts);
-  const files = [{ name: 'doc.kml', data: EX.toKML(wp, T, trs) }];
+  const files = [{ name: 'doc.kml', data: EX.toKML(wp, T, trs, fx(fts)) }];
   for (const p of wp) for (const f of p._photoFiles) files.push({ name: f.file, data: new Uint8Array(await f.ph.blob.arrayBuffer()) });
   return makeZip(files, 'application/vnd.google-earth.kmz');
 }
@@ -71,6 +73,7 @@ const DEFAULT_SETTINGS = {
   naming: 'dia',
   coordFmt: 'utm',
   startDate: null,
+  showStructs: true,
 };
 
 const S = {
@@ -84,6 +87,7 @@ const S = {
   layers: [],
   photos: [],
   tracks: [],
+  features: [],
   rec: null,
   libTab: 'maps',
   gps: null,
@@ -284,7 +288,7 @@ async function openBase(rec) {
     else lmap.setView(pix2ll(...S.tf.toPix(-47.9, -15.8)), 4);
     S.settings.lastMapId = rec.id;
     saveSettings();
-    renderPoints(); renderTracks(); renderGps(); updateScale();
+    renderPoints(); renderTracks(); renderFeatures(); renderGps(); updateScale();
     if (S.measure) setMeasure(false);
     updateCoordPill();
     return;
@@ -307,8 +311,10 @@ async function openBase(rec) {
     S.settings.lastMapId = rec.id;
     saveSettings();
   }
+  if (S.draw) endDraw();
   renderPoints();
   renderTracks();
+  renderFeatures();
   renderGps();
   updateScale();
   if (S.measure) setMeasure(false);
@@ -373,6 +379,7 @@ function pointIcon(p, sel) {
 
 function renderPoints() {
   pointsLayer.clearLayers();
+  structLayer.clearLayers();
   if (!S.tf) return;
   const hidden = new Set(S.layers.filter(l => !l.visible).map(l => l.id));
   for (const p of S.points) {
@@ -380,12 +387,19 @@ function renderPoints() {
     const [px, py] = S.tf.toPix(p.lon, p.lat);
     if (!insideMap(px, py, 50)) continue;
     const sel = S.selected === p.id;
+    if (S.settings.showStructs && p.structures?.length) {
+      const svg = structSymbolSvg(p, northAngle(p.lon, p.lat));
+      if (svg) structLayer.addLayer(L.marker(pix2ll(px, py), { icon: L.divIcon({ className: 'stsym', html: svg, iconSize: [120, 120], iconAnchor: [60, 60] }), interactive: false, keyboard: false, zIndexOffset: -1000 }));
+    }
     const m = L.marker(pix2ll(px, py), { icon: pointIcon(p, sel), keyboard: false, zIndexOffset: sel ? 900 : 0 });
     // 1º toque seleciona e mostra o nome; 2º toque abre o ponto.
     m.on('click', e => {
       L.DomEvent.stopPropagation(e);
+      // Desenhando ou medindo: o toque no ponto vira vértice exatamente sobre ele.
+      if (S.draw) return drawAdd([p.lon, p.lat]);
+      if (S.measure) { S.measure.push([p.lon, p.lat]); return updateMeasure(); }
       if (S.selected === p.id) { S.selected = null; renderPoints(); editPoint(p); }
-      else { S.selected = p.id; renderPoints(); }
+      else { S.selected = p.id; if (S.selectedF) { S.selectedF = null; renderFeatures(); } renderPoints(); }
     });
     if (sel) {
       const d = S.gps ? ` · ${fmtDist(distance(S.gps.lon, S.gps.lat, p.lon, p.lat))}` : '';
@@ -601,9 +615,19 @@ function editPoint(p, isNew = false) {
       </div>
       <datalist id="outcrop-types">${OUTCROP_TYPES.map(t => `<option value="${t}">`).join('')}</datalist>
       <label>Descrição do afloramento<textarea name="outcrop" rows="4">${esc(p.outcrop)}</textarea></label>
+      <h3>Medidas estruturais</h3>
+      <ul class="list st-list" id="st-list"></ul>
+      <div class="st-add">
+        <select id="st-kind">${kindOptions(S.settings.lastStructKind || 'sn')}</select>
+        <input id="st-val" placeholder="120/35" inputmode="numeric" autocomplete="off">
+        <input id="st-notes" placeholder="obs." autocomplete="off">
+        <button type="button" class="btn small inline" id="st-add">＋</button>
+      </div>
+      <button type="button" class="btn" id="st-clino">📐 Medir com o clinômetro</button>
+      <p class="hint">Planos: azimute de mergulho / mergulho (ex.: 120/35). Linhas: caimento / mergulho (ex.: 045/20).</p>
       <div class="row2">
-        <label>Medidas Ln<textarea name="ln" rows="2" placeholder="ex.: 120/35">${esc(p.ln)}</textarea></label>
-        <label>Medidas Sn<textarea name="sn" rows="2" placeholder="ex.: 210/45">${esc(p.sn)}</textarea></label>
+        <label>Medidas Ln (texto livre)<textarea name="ln" rows="2" placeholder="ex.: 120/35">${esc(p.ln)}</textarea></label>
+        <label>Medidas Sn (texto livre)<textarea name="sn" rows="2" placeholder="ex.: 210/45">${esc(p.sn)}</textarea></label>
       </div>
       <label>Mineralogia<input name="mineralogy" value="${esc(p.mineralogy)}" autocomplete="off"></label>
       <label>Descrição da amostra
@@ -640,6 +664,9 @@ function editPoint(p, isNew = false) {
     $('#pcoords').innerHTML = `${fmtCoords(p.lon, p.lat)}<br>Precisão ±${Math.round(p.acc)} m${p.alt != null ? ` · Alt. ${Math.round(p.alt)} m` : ''}`;
   };
   bindPhotoSection(p);
+  const structs = (p.structures || []).map(x => ({ ...x }));
+  bindStructSection(structs);
+  $('#st-kind').onchange = e => { S.settings.lastStructKind = e.target.value; };
   $('#use-template').onclick = () => {
     const ta = f.sample;
     ta.value = ta.value.trim() ? `${ta.value.trimEnd()}\n\n${S.settings.template}` : S.settings.template;
@@ -664,7 +691,7 @@ function editPoint(p, isNew = false) {
       name: f.name.value.trim() || p.name, type: f.type.value,
       outcropType: f.outcropType.value.trim(), lithology: f.lithology.value.trim(), mineralogy: f.mineralogy.value.trim(),
       ln: f.ln.value.trim(), sn: f.sn.value.trim(), layer: f.layer.value,
-      outcrop: f.outcrop.value, sample: f.sample.value, notes: f.notes.value,
+      outcrop: f.outcrop.value, sample: f.sample.value, notes: f.notes.value, structures: structs,
     });
     S.settings.defaultType = p.type;
     saveSettings();
@@ -893,8 +920,8 @@ function showExport() {
     <button class="btn primary" id="ex-backup">Fazer backup completo (.json)</button>
     <h3>Tabela de pontos</h3>
     <button class="btn" id="ex-xlsx">Gerar tabela Excel (.xlsx)</button>
-    <h3>Exportar pontos com descrições</h3>
-    <p class="hint">KMZ/KML abrem no Google Earth, Google Maps (Meus Mapas) e ArcGIS. GeoJSON abre no QGIS e ArcGIS.</p>
+    <h3>Exportar pontos, linhas e polígonos</h3>
+    <p class="hint">KMZ/KML abrem no Google Earth, Google Maps (Meus Mapas) e ArcGIS. GeoJSON abre no QGIS e ArcGIS. Linhas e polígonos vão no KMZ, KML e GeoJSON. A tabela Excel traz uma aba só com as medidas estruturais.</p>
     <div class="row2">
       <button class="btn" id="ex-kmz">KMZ</button>
       <button class="btn" id="ex-kml">KML</button>
@@ -905,9 +932,9 @@ function showExport() {
     <h3>Restaurar</h3>
     <label class="btn file">Restaurar backup (.json)<input type="file" id="restore" accept=".json,application/json" hidden></label>`);
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-  $('#ex-geojson').onclick = () => shareOrDownload(new Blob([toGeoJSON(S.points, TYPES)], { type: 'application/geo+json' }), `pontos-${stamp}.geojson`);
-  $('#ex-kml').onclick = () => shareOrDownload(new Blob([toKML(S.points, TYPES, S.tracks)], { type: 'application/vnd.google-earth.kml+xml' }), `pontos-${stamp}.kml`);
-  $('#ex-kmz').onclick = () => shareOrDownload(toKMZ(S.points, TYPES, S.tracks), `pontos-${stamp}.kmz`);
+  $('#ex-geojson').onclick = () => shareOrDownload(new Blob([toGeoJSON(S.points, TYPES, S.features)], { type: 'application/geo+json' }), `pontos-${stamp}.geojson`);
+  $('#ex-kml').onclick = () => shareOrDownload(new Blob([toKML(S.points, TYPES, S.tracks, S.features)], { type: 'application/vnd.google-earth.kml+xml' }), `pontos-${stamp}.kml`);
+  $('#ex-kmz').onclick = () => shareOrDownload(toKMZ(S.points, TYPES, S.tracks, S.features), `pontos-${stamp}.kmz`);
   $('#ex-xlsx').onclick = () => shareOrDownload(toXLSX(S.points, TYPES), `tabela-pontos-${stamp}.xlsx`);
   $('#ex-gpx').onclick = () => shareOrDownload(new Blob([toGPX(S.points, S.tracks)], { type: 'application/gpx+xml' }), `appmap-${stamp}.gpx`);
   $('#ex-csv').onclick = () => shareOrDownload(new Blob(['\ufeff' + toCSV(S.points, TYPES)], { type: 'text/csv' }), `pontos-${stamp}.csv`);
@@ -916,7 +943,7 @@ function showExport() {
     const photos = [];
     for (const { blob, thumb, ...ph } of S.photos) photos.push({ ...ph, data: await blobToDataUrl(blob) });
     hideBusy();
-    const data = { app: 'App Map', version: 2, exported: new Date().toISOString(), settings: S.settings, layers: S.layers, points: S.points, tracks: S.tracks.map(({ _ref, ...t }) => t), photos };
+    const data = { app: 'App Map', version: 2, exported: new Date().toISOString(), settings: S.settings, layers: S.layers, points: S.points, tracks: S.tracks.map(({ _ref, ...t }) => t), features: S.features, photos };
     const ok = await shareOrDownload(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }), `backup-appmap-${stamp}.json`);
     if (ok) { S.settings.lastBackup = new Date().toISOString(); saveSettings(); showExport(); }
   };
@@ -937,6 +964,14 @@ function showExport() {
         await db.put('photos', rec); S.photos.push(rec);
       }
       for (const t of data.tracks || []) if (!S.tracks.some(x => x.id === t.id)) { if (!S.layers.some(l => l.id === t.layer)) t.layer = S.layers[0].id; await db.put('tracks', t); S.tracks.push(t); }
+      for (const f of data.features || []) {
+        if (!S.layers.some(l => l.id === f.layer)) f.layer = S.layers[0].id;
+        const cur = S.features.find(x => x.id === f.id);
+        if (cur && cur.updated >= f.updated) continue;
+        await db.put('features', f);
+        if (cur) Object.assign(cur, f); else S.features.push(f);
+      }
+      renderFeatures();
       let added = 0, updated = 0;
       for (const p of data.points) {
         const cur = S.points.find(x => x.id === p.id);
@@ -1088,6 +1123,8 @@ function showHelp() {
       <li><b>Marcar ponto:</b> toque em ＋ para marcar onde você está, ou segure o dedo sobre o mapa para marcar outro lugar.</li>
       <li><b>Editar:</b> toque em um ponto para abrir nome, tipo e descrições. "Inserir modelo" preenche a descrição da amostra.</li>
       <li><b>Navegar até um ponto:</b> abra o ponto e toque em "Navegar até". Aparecem distância e rumo.</li>
+      <li><b>Medidas estruturais:</b> no ponto, digite a medida (ex.: 120/35) ou toque em "Medir com o clinômetro". Planos: encoste o verso do celular na superfície. Linhas: encoste a borda comprida na linha, com o topo do celular para onde ela desce. Confira a declinação em Configurações.</li>
+      <li><b>Linhas e polígonos:</b> toque no lápis ✏️, escolha linha ou polígono e acrescente vértices tocando no mapa, pela mira ou pelo GPS. Tocar sobre um ponto encaixa o vértice nele.</li>
       <li><b>Backup:</b> exporte ao fim do dia em Menu › Exportar e backup.</li>
     </ol>`);
 }
@@ -1172,6 +1209,7 @@ function coordActions() {
 const measureLine = L.polyline([], { color: '#c9ad74', weight: 3, dashArray: '6 5', interactive: false }).addTo(lmap);
 const measureDots = L.layerGroup().addTo(lmap);
 function setMeasure(on) {
+  if (on && S.draw) return toast('Conclua o desenho antes de medir');
   S.measure = on ? [] : null;
   $('#measurebar').hidden = !on;
   $('#btn-measure').classList.toggle('on', on);
@@ -1192,7 +1230,12 @@ function updateMeasure() {
   }
   $('#measure-total').textContent = txt;
 }
-lmap.on('click', () => { if (S.selected && !S.measure) { S.selected = null; renderPoints(); } });
+lmap.on('click', () => {
+  if (S.measure || S.draw) return;
+  if (S.selected) { S.selected = null; renderPoints(); }
+  if (S.selectedF) { S.selectedF = null; renderFeatures(); }
+});
+lmap.on('click', e => { if (S.draw && S.tf) drawAdd(S.tf.toLonLat(...ll2pix(e.latlng))); });
 lmap.on('click', e => {
   if (!S.measure || !S.tf) return;
   S.measure.push(S.tf.toLonLat(...ll2pix(e.latlng)));
@@ -1203,11 +1246,12 @@ function quickLayers() {
   openSheet(`
     <div class="sheet-head"><h2>Camadas</h2><button class="x" data-close>✕</button></div>
     <ul class="layers">${S.layers.map(l => {
-      const n = S.points.filter(p => p.layer === l.id).length, nt = S.tracks.filter(t => t.layer === l.id).length;
+      const n = S.points.filter(p => p.layer === l.id).length, nt = S.tracks.filter(t => t.layer === l.id).length, nf = S.features.filter(f => f.layer === l.id).length;
       return `<li><button class="eye ${l.visible ? 'on' : ''}" data-eye="${l.id}">${l.visible ? '👁' : '◌'}</button>
-        <div class="li-main" data-act="${l.id}"><b>${esc(l.name)}</b>${l.id === activeLayerId() ? ' <span class="pill">ativa</span>' : ''}<small>${n} pontos${nt ? ` · ${nt} caminhamentos` : ''} · toque para ativar</small></div></li>`;
+        <div class="li-main" data-act="${l.id}"><b>${esc(l.name)}</b>${l.id === activeLayerId() ? ' <span class="pill">ativa</span>' : ''}<small>${n} pontos${nf ? ` · ${nf} linhas/polígonos` : ''}${nt ? ` · ${nt} caminhamentos` : ''} · toque para ativar</small></div></li>`;
     }).join('')}</ul>
     <label class="check"><input type="checkbox" id="lbl-toggle" ${S.settings.showLabels ? 'checked' : ''}> Mostrar nomes dos pontos</label>
+    <label class="check"><input type="checkbox" id="st-toggle" ${S.settings.showStructs ? 'checked' : ''}> Mostrar símbolos das medidas estruturais</label>
     <button class="btn" id="layers-manage">Gerenciar camadas de pontos</button>
     <h3>Mapas sobrepostos</h3>
     <p class="hint">Ligue um mapa (geofísica, geologia…) por cima do mapa de fundo e ajuste a transparência. Pontos e caminhamentos ficam sempre por cima.</p>
@@ -1238,12 +1282,13 @@ function quickLayers() {
   }));
   sh.querySelectorAll('[data-eye]').forEach(b => (b.onclick = async () => {
     const l = S.layers.find(x => x.id === b.dataset.eye); l.visible = !l.visible;
-    await saveLayers(); renderPoints(); renderTracks(); quickLayers();
+    await saveLayers(); renderPoints(); renderTracks(); renderFeatures(); quickLayers();
   }));
   sh.querySelectorAll('[data-act]').forEach(b => (b.onclick = async () => {
     S.settings.activeLayer = b.dataset.act; await saveSettings(); quickLayers(); toast('Novos pontos vão para esta camada');
   }));
   $('#lbl-toggle').onchange = async e => { S.settings.showLabels = e.target.checked; await saveSettings(); renderPoints(); };
+  $('#st-toggle').onchange = async e => { S.settings.showStructs = e.target.checked; await saveSettings(); renderPoints(); };
   $('#layers-manage').onclick = () => showLibrary('layers');
 }
 
@@ -1500,13 +1545,18 @@ function showCampo() {
   }).join('');
   const trs = [...S.tracks].sort((a, b) => (a.created < b.created ? 1 : -1)).map(t => `
     <li><div class="li-main" data-tr="${t.id}"><b>🥾 ${esc(t.name)}</b><small>${fmtDist(t.dist)} · ↑${Math.round(t.gain || 0)} ↓${Math.round(t.loss || 0)} m</small></div></li>`).join('');
+  const fts = [...S.features].sort((a, b) => String(a.name).localeCompare(String(b.name), 'pt-BR', { numeric: true })).map(f => `
+    <li><div class="li-main" data-ft="${f.id}"><span class="sym"><svg width="18" height="18" viewBox="0 0 18 18">${f.geom === 'polygon' ? `<rect x="2" y="3" width="14" height="12" rx="2" fill="${featureStyle(f).color}" fill-opacity=".35" stroke="${featureStyle(f).color}" stroke-width="2"/>` : `<path d="M2 14C6 4 11 14 16 4" fill="none" stroke="${featureStyle(f).color}" stroke-width="2.5"/>`}</svg></span><b>${esc(f.name)}</b>
+      <small>${esc(FEATURE_TYPES[f.ftype]?.label || '')} · ${featureSummary(f)}</small></div></li>`).join('');
   $('#lib-content').innerHTML = `
     <div class="campo-stats"><div><b>${S.points.length}</b><small>pontos</small></div><div><b>${S.tracks.length}</b><small>caminhamentos</small></div><div><b>Dia ${mappingDay()}</b><small>de mapeamento</small></div></div>
     <button class="btn primary" id="campo-export">Exportar e backup</button>
     <h3 class="lib-h3">Pontos</h3><ul class="list">${pts || '<li class="muted">Nenhum ponto ainda.</li>'}</ul>
+    <h3 class="lib-h3">Linhas e polígonos</h3><ul class="list">${fts || '<li class="muted">Nenhum desenho. No mapa, toque no lápis ✏️ para desenhar.</li>'}</ul>
     <h3 class="lib-h3">Caminhamentos</h3><ul class="list">${trs || '<li class="muted">Nenhum caminhamento. No mapa, toque em ⏺ para gravar.</li>'}</ul>`;
   $('#campo-export').onclick = showExport;
   document.querySelectorAll('#lib-content [data-pt]').forEach(el => (el.onclick = () => editPoint(S.points.find(p => p.id === el.dataset.pt))));
+  document.querySelectorAll('#lib-content [data-ft]').forEach(el => (el.onclick = () => editFeature(S.features.find(f => f.id === el.dataset.ft))));
   document.querySelectorAll('#lib-content [data-tr]').forEach(el => (el.onclick = () => showTrack(S.tracks.find(t => t.id === el.dataset.tr))));
 }
 
@@ -1631,9 +1681,10 @@ function renderLayersTab() {
     <ul class="layers">${S.layers.map(l => {
       const n = S.points.filter(p => p.layer === l.id).length;
       const nt = S.tracks.filter(t => t.layer === l.id).length;
+      const nf = S.features.filter(f => f.layer === l.id).length;
       return `<li>
         <button class="eye ${l.visible ? 'on' : ''}" data-eye="${l.id}" aria-label="Mostrar ou ocultar">${l.visible ? '👁' : '◌'}</button>
-        <div class="li-main" data-lmore="${l.id}"><b>${esc(l.name)}</b>${l.id === active ? ' <span class="pill">ativa</span>' : ''}<small>${n} ponto${n === 1 ? '' : 's'}${nt ? ` · ${nt} caminhamento${nt === 1 ? '' : 's'}` : ''}</small></div>
+        <div class="li-main" data-lmore="${l.id}"><b>${esc(l.name)}</b>${l.id === active ? ' <span class="pill">ativa</span>' : ''}<small>${n} ponto${n === 1 ? '' : 's'}${nf ? ` · ${nf} linha${nf === 1 ? '' : 's'}/polígono${nf === 1 ? '' : 's'}` : ''}${nt ? ` · ${nt} caminhamento${nt === 1 ? '' : 's'}` : ''}</small></div>
         <button class="icon" data-lmore="${l.id}" aria-label="Opções">⋯</button></li>`;
     }).join('')}</ul>
     <button class="btn" id="layer-new">＋ Nova camada</button>`;
@@ -1641,7 +1692,7 @@ function renderLayersTab() {
   el.querySelectorAll('[data-eye]').forEach(b => (b.onclick = async () => {
     const l = S.layers.find(x => x.id === b.dataset.eye);
     l.visible = !l.visible;
-    await saveLayers(); renderPoints(); renderTracks(); renderLayersTab();
+    await saveLayers(); renderPoints(); renderTracks(); renderFeatures(); renderLayersTab();
   }));
   el.querySelectorAll('[data-lmore]').forEach(b => (b.onclick = () => layerActions(S.layers.find(x => x.id === b.dataset.lmore))));
 }
@@ -1660,6 +1711,7 @@ async function newLayer() {
 function layerActions(l) {
   const pts = () => S.points.filter(p => p.layer === l.id);
   const trs = () => S.tracks.filter(t => t.layer === l.id);
+  const fts = () => S.features.filter(f => f.layer === l.id);
   const fname = l.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '_');
   openSheet(`
     <div class="sheet-head"><h2>${esc(l.name)}</h2><button class="x" data-close>✕</button></div>
@@ -1674,29 +1726,402 @@ function layerActions(l) {
     </ul>`);
   const act = {
     active: async () => { S.settings.activeLayer = l.id; await saveSettings(); showLibrary('layers'); toast(`Novos pontos vão para "${l.name}"`); },
-    kmz: () => shareOrDownload(toKMZ(pts(), TYPES, trs()), `${fname}.kmz`),
+    kmz: () => shareOrDownload(toKMZ(pts(), TYPES, trs(), fts()), `${fname}.kmz`),
     gpx: () => shareOrDownload(new Blob([toGPX(pts(), trs())], { type: 'application/gpx+xml' }), `${fname}.gpx`),
-    kml: () => shareOrDownload(new Blob([toKML(pts(), TYPES, trs())], { type: 'application/vnd.google-earth.kml+xml' }), `${fname}.kml`),
+    kml: () => shareOrDownload(new Blob([toKML(pts(), TYPES, trs(), fts())], { type: 'application/vnd.google-earth.kml+xml' }), `${fname}.kml`),
     xlsx: () => shareOrDownload(toXLSX(pts(), TYPES), `${fname}-tabela.xlsx`),
     rename: async () => { const n = prompt('Novo nome da camada', l.name); if (!n) return; l.name = n.trim(); await saveLayers(); showLibrary('layers'); },
     del: async () => {
       const n = pts().length;
       if (trs().some(t => t.id === S.rec?.id)) return toast('Pare o caminhamento antes de excluir esta camada');
-      if (!confirm(n || trs().length ? `Excluir a camada "${l.name}" com ${n} pontos e ${trs().length} caminhamentos? Faça um backup antes, se precisar.` : `Excluir a camada "${l.name}"?`)) return;
+      if (!confirm(n || trs().length || fts().length ? `Excluir a camada "${l.name}" com ${n} pontos, ${fts().length} linhas/polígonos e ${trs().length} caminhamentos? Faça um backup antes, se precisar.` : `Excluir a camada "${l.name}"?`)) return;
       for (const p of pts()) await db.del('points', p.id);
       for (const t of trs()) await db.del('tracks', t.id);
+      for (const f of fts()) await db.del('features', f.id);
+      S.features = S.features.filter(f => f.layer !== l.id);
       S.tracks = S.tracks.filter(t => t.layer !== l.id);
       S.points = S.points.filter(p => p.layer !== l.id);
       S.layers = S.layers.filter(x => x.id !== l.id);
-      await saveLayers(); renderPoints(); showLibrary('layers');
+      await saveLayers(); renderPoints(); renderFeatures(); showLibrary('layers');
     },
   };
   $('#sheet').querySelectorAll('[data-a]').forEach(b => (b.onclick = () => act[b.dataset.a]()));
 }
 
+// ------------------------------------------------------------------ Medidas estruturais
+
+function structListHtml(list) {
+  if (!list.length) return '<li class="muted">Nenhuma medida ainda.</li>';
+  return list.map((s, i) => {
+    const k = STRUCT_KINDS[s.kind] || { label: s.kind, geom: 'plane' };
+    const extra = k.geom === 'plane' ? `dir. ${pad3(strikeOf(s.az))}°` : 'caimento/mergulho';
+    return `<li><div class="li-main"><b>${esc(k.label)} · ${fmtStruct(s)}</b><small>${extra}${s.method === 'clino' ? ' · clinômetro' : ''}${s.notes ? ' · ' + esc(s.notes) : ''}</small></div>
+      <button type="button" class="icon" data-sdel="${i}" aria-label="Excluir medida">✕</button></li>`;
+  }).join('');
+}
+const pad3 = v => String(Math.round(v) % 360).padStart(3, '0');
+const kindOptions = sel => Object.entries(STRUCT_KINDS).map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${v.label}</option>`).join('');
+
+// Seção do formulário do ponto. `list` é uma cópia: só vai para o ponto ao salvar.
+function bindStructSection(list) {
+  const ul = $('#st-list');
+  const draw = () => {
+    ul.innerHTML = structListHtml(list);
+    ul.querySelectorAll('[data-sdel]').forEach(b => (b.onclick = () => { list.splice(Number(b.dataset.sdel), 1); draw(); }));
+  };
+  draw();
+  $('#st-clino').onclick = () => openClino($('#st-kind').value, m => { list.push(m); draw(); });
+  $('#st-add').onclick = () => {
+    const v = parseStruct($('#st-val').value);
+    if (!v) return toast('Digite a medida como 120/35 (azimute/mergulho)');
+    list.push({ id: uid(), kind: $('#st-kind').value, ...v, notes: $('#st-notes').value.trim(), method: 'manual', created: new Date().toISOString() });
+    $('#st-val').value = ''; $('#st-notes').value = '';
+    draw();
+  };
+}
+
+// ------------------------------------------------------------------ Clinômetro
+
+const CL = { on: false, offset: null, hasCompass: false, buf: [], last: null };
+function onClinoOrientation(e) {
+  if (e.beta == null) return;
+  const now = performance.now();
+  let alpha = e.alpha ?? 0;
+  if (e.webkitCompassHeading != null) {
+    // iOS: alpha é relativo; calibra pelo rumo da bússola enquanto o celular não está muito inclinado.
+    CL.hasCompass = true;
+    if (Math.abs(e.beta) < 40 && Math.abs(e.gamma) < 40) {
+      const off = ((360 - e.webkitCompassHeading) - alpha + 720) % 360;
+      if (CL.offset == null) CL.offset = off;
+      else { const d = ((off - CL.offset + 540) % 360) - 180; CL.offset = (CL.offset + d * 0.1 + 360) % 360; }
+    }
+    alpha += CL.offset ?? 0;
+  } else if (e.absolute) CL.hasCompass = true;
+  const ax = deviceAxes(alpha, e.beta, e.gamma);
+  CL.buf.push({ t: now, z: ax.z, y: ax.y, beta: e.beta, gamma: e.gamma });
+  while (CL.buf.length && now - CL.buf[0].t > 1200) CL.buf.shift();
+  if (!CL.raf) CL.raf = requestAnimationFrame(() => { CL.raf = 0; renderClino(); });
+}
+
+function clinoReading() {
+  if (CL.buf.length < 3) return null;
+  const geom = STRUCT_KINDS[CL.kind]?.geom || 'plane';
+  const vs = CL.buf.map(b => (geom === 'plane' ? b.z : b.y));
+  const m = meanVec(vs);
+  // estabilidade: maior desvio angular em relação à média no último segundo
+  let maxDev = 0;
+  for (const v of vs) maxDev = Math.max(maxDev, Math.acos(Math.min(1, v[0] * m[0] + v[1] * m[1] + v[2] * m[2])) * 180 / Math.PI);
+  const r = geom === 'plane' ? planeFromNormal(m) : lineFromAxis(m);
+  r.az = (r.az + Number(S.settings.declination || 0) + 360) % 360;
+  return { ...r, geom, stable: maxDev < 1.5, dev: maxDev };
+}
+
+async function openClino(kind, onSave) {
+  // O pedido de permissão precisa acontecer direto no toque.
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
+      const r = await DeviceOrientationEvent.requestPermission();
+      if (r !== 'granted') return toast('Permissão dos sensores de movimento negada');
+    }
+  } catch (e) { /* segue: alguns aparelhos não pedem */ }
+  CL.kind = kind || 'sn'; CL.onSave = onSave; CL.locked = null; CL.buf = [];
+  const el = document.createElement('div');
+  el.className = 'ph-view clino';
+  el.id = 'clino';
+  el.innerHTML = `
+    <div class="cl-head"><b>Clinômetro</b><button class="x" id="cl-close">✕</button></div>
+    <label class="cl-kind">Medida<select id="cl-kind">${kindOptions(CL.kind)}</select></label>
+    <p class="cl-tip" id="cl-tip"></p>
+    <div class="cl-level"><svg viewBox="-60 -60 120 120" width="150" height="150"><circle r="56" fill="#0d1626" stroke="#c9ad74" stroke-width="1.5"/><circle r="28" fill="none" stroke="#c9ad74" stroke-opacity=".4"/><path d="M-56 0H56M0-56V56" stroke="#c9ad74" stroke-opacity=".3"/><circle id="cl-bub" r="9" fill="#9ccc65" stroke="#fff" stroke-width="1.5"/></svg></div>
+    <div class="cl-read" id="cl-read">—</div>
+    <div class="cl-sub" id="cl-sub">Aguardando os sensores…</div>
+    <div class="cl-state" id="cl-state"></div>
+    <label class="cl-notes">Observação<input id="cl-notes" autocomplete="off" placeholder="opcional"></label>
+    <div class="cl-btns"><button class="btn" id="cl-lock">Travar leitura</button><button class="btn primary" id="cl-save">Salvar medida</button></div>`;
+  document.body.appendChild(el);
+  const tip = () => {
+    $('#cl-tip').textContent = STRUCT_KINDS[CL.kind].geom === 'plane'
+      ? 'Encoste o verso do celular na superfície do plano e espere ficar estável. Leitura: azimute de mergulho / mergulho.'
+      : 'Encoste a borda comprida do celular na linha, com o topo do celular apontando para onde a linha desce. Leitura: caimento / mergulho.';
+  };
+  tip();
+  $('#cl-kind').onchange = e => { CL.kind = e.target.value; CL.locked = null; CL.buf = []; tip(); renderClino(); };
+  $('#cl-close').onclick = closeClino;
+  $('#cl-lock').onclick = () => { CL.locked = CL.locked ? null : clinoReading(); renderClino(); };
+  $('#cl-save').onclick = () => {
+    const r = CL.locked || clinoReading();
+    if (!r) return toast('Sem leitura dos sensores ainda');
+    CL.onSave?.({ id: uid(), kind: CL.kind, az: Math.round(r.az) % 360, dip: Math.round(r.dip), notes: $('#cl-notes').value.trim(), method: 'clino', created: new Date().toISOString() });
+    toast(`${STRUCT_KINDS[CL.kind].short} ${fmtStruct({ az: r.az, dip: r.dip })} salva`);
+    CL.locked = null; $('#cl-notes').value = ''; renderClino();
+  };
+  window.addEventListener('deviceorientation', onClinoOrientation);
+  CL.on = true;
+  renderClino();
+}
+function closeClino() {
+  window.removeEventListener('deviceorientation', onClinoOrientation);
+  CL.on = false;
+  $('#clino')?.remove();
+}
+function renderClino() {
+  if (!CL.on) return;
+  const last = CL.buf[CL.buf.length - 1];
+  if (last) {
+    const bx = Math.max(-48, Math.min(48, last.gamma * 1.2)), by = Math.max(-48, Math.min(48, last.beta * 1.2));
+    const b = $('#cl-bub'); b.setAttribute('cx', bx.toFixed(1)); b.setAttribute('cy', by.toFixed(1));
+  }
+  const r = CL.locked || clinoReading();
+  const lockBtn = $('#cl-lock');
+  lockBtn.textContent = CL.locked ? 'Destravar' : 'Travar leitura';
+  lockBtn.classList.toggle('on', !!CL.locked);
+  if (!r) return;
+  $('#cl-read').textContent = fmtStruct(r);
+  const plane = r.geom === 'plane';
+  let sub = plane ? `Az. mergulho ${pad3(r.az)}° · mergulho ${Math.round(r.dip)}° · direção ${pad3(strikeOf(r.az))}°`
+    : `Caimento ${pad3(r.az)}° · mergulho ${Math.round(r.dip)}°`;
+  if (plane && r.flat) sub = 'Plano horizontal: o azimute não tem significado';
+  if (!plane && r.vertical) sub = 'Linha vertical: o caimento não tem significado';
+  $('#cl-sub').textContent = sub;
+  $('#cl-state').innerHTML = CL.locked ? '🔒 Leitura travada' : !CL.hasCompass ? '⚠️ Sem bússola: o azimute pode estar errado'
+    : r.stable ? '✅ Estável' : '⏳ Segure firme…';
+}
+
+// Símbolo estrutural no mapa (primeiro plano e primeira linha do ponto).
+function structSymbolSvg(p, rot) {
+  const sts = p.structures || [];
+  const pl = sts.find(s => STRUCT_KINDS[s.kind]?.geom === 'plane'), ln = sts.find(s => STRUCT_KINDS[s.kind]?.geom === 'line');
+  if (!pl && !ln) return null;
+  const halo = 'stroke="#fff" stroke-width="5" stroke-linecap="round"';
+  let g = '';
+  if (pl) {
+    const a = (pl.az + rot) * Math.PI / 180; // direção do mergulho, na tela
+    const sx = Math.cos(a), sy = Math.sin(a); // vetor da direção (perpendicular ao mergulho)
+    const dx = Math.sin(a), dy = -Math.cos(a);
+    const L1 = 32, T = 13;
+    const line = `M${(-sx * L1).toFixed(1)} ${(-sy * L1).toFixed(1)}L${(sx * L1).toFixed(1)} ${(sy * L1).toFixed(1)}M0 0L${(dx * T).toFixed(1)} ${(dy * T).toFixed(1)}`;
+    g += `<path d="${line}" ${halo} fill="none"/><path d="${line}" stroke="#111" stroke-width="2.2" stroke-linecap="round" fill="none"/>`;
+    const tx = dx * 26 - sx * 0, ty = dy * 26;
+    g += `<text x="${tx.toFixed(1)}" y="${(ty + 4).toFixed(1)}" text-anchor="middle" class="st-lbl">${Math.round(pl.dip)}</text>`;
+  }
+  if (ln) {
+    const a = (ln.az + rot) * Math.PI / 180;
+    const dx = Math.sin(a), dy = -Math.cos(a), nx = -dy, ny = dx;
+    const L2 = 36;
+    const ex = dx * L2, ey = dy * L2;
+    const path = `M0 0L${ex.toFixed(1)} ${ey.toFixed(1)}`;
+    const head = `M${ex.toFixed(1)} ${ey.toFixed(1)}L${(ex - dx * 8 + nx * 4).toFixed(1)} ${(ey - dy * 8 + ny * 4).toFixed(1)}L${(ex - dx * 8 - nx * 4).toFixed(1)} ${(ey - dy * 8 - ny * 4).toFixed(1)}Z`;
+    g += `<path d="${path}" ${halo}/><path d="${path}" stroke="#1565c0" stroke-width="2.2"/><path d="${head}" fill="#1565c0" stroke="#fff" stroke-width="1"/>`;
+    g += `<text x="${(ex + dx * 9).toFixed(1)}" y="${(ey + dy * 9 + 4).toFixed(1)}" text-anchor="middle" class="st-lbl ln">${Math.round(ln.dip)}</text>`;
+  }
+  return `<svg width="120" height="120" viewBox="-60 -60 120 120">${g}</svg>`;
+}
+
+// ------------------------------------------------------------------ Linhas e polígonos
+
+const FEATURE_TYPES = {
+  contato: { label: 'Contato', geom: 'line', color: '#111111', w: 3 },
+  contato_inf: { label: 'Contato inferido', geom: 'line', color: '#111111', w: 3, dash: '10 7' },
+  falha: { label: 'Falha', geom: 'line', color: '#d32f2f', w: 4 },
+  falha_inf: { label: 'Falha inferida', geom: 'line', color: '#d32f2f', w: 4, dash: '10 7' },
+  lineamento: { label: 'Lineamento / fratura', geom: 'line', color: '#7b1fa2', w: 3, dash: '3 7' },
+  dique: { label: 'Dique / veio', geom: 'line', color: '#ef6c00', w: 4 },
+  drenagem: { label: 'Drenagem', geom: 'line', color: '#1e88e5', w: 3 },
+  estrada: { label: 'Estrada / acesso', geom: 'line', color: '#8d6e63', w: 4, dash: '12 5 3 5' },
+  linha: { label: 'Outra linha', geom: 'line', color: '#c9ad74', w: 3 },
+  unidade: { label: 'Unidade / litologia', geom: 'polygon', color: '#737645' },
+  aflor_area: { label: 'Área de afloramento', geom: 'polygon', color: '#ef6c00' },
+  alteracao: { label: 'Zona de alteração', geom: 'polygon', color: '#ab47bc' },
+  poligono: { label: 'Outro polígono', geom: 'polygon', color: '#c9ad74' },
+};
+const featureStyle = f => {
+  const t = FEATURE_TYPES[f.ftype] || FEATURE_TYPES[f.geom === 'polygon' ? 'poligono' : 'linha'];
+  return { color: f.color || t.color, weight: t.w || 3, dashArray: t.dash || null, fillColor: f.color || t.color, fillOpacity: f.geom === 'polygon' ? 0.22 : 0, opacity: 0.95 };
+};
+const featuresLayer = L.layerGroup().addTo(lmap);
+const structLayer = L.layerGroup().addTo(lmap);
+
+function featureLength(coords, closed) {
+  let d = 0;
+  for (let i = 1; i < coords.length; i++) d += distance(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
+  if (closed && coords.length > 2) d += distance(coords.at(-1)[0], coords.at(-1)[1], coords[0][0], coords[0][1]);
+  return d;
+}
+function featureArea(coords) {
+  if (coords.length < 3) return 0;
+  const z = lonLatToUtm(coords[0][0], coords[0][1]);
+  const pts = coords.map(c => { const u = lonLatToUtm(c[0], c[1], z.zone, z.south); return [u.e, u.n]; });
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p[0] * q[1] - q[0] * p[1]; }
+  return Math.abs(a / 2);
+}
+const fmtArea = a => (a >= 10000 ? `${(a / 10000).toFixed(2).replace('.', ',')} ha` : `${Math.round(a)} m²`);
+function featureSummary(f) {
+  return f.geom === 'polygon' ? `${fmtArea(featureArea(f.coords))} · perímetro ${fmtDist(featureLength(f.coords, true))}` : fmtDist(featureLength(f.coords));
+}
+
+function renderFeatures() {
+  featuresLayer.clearLayers();
+  if (!S.tf) return;
+  const hidden = new Set(S.layers.filter(l => !l.visible).map(l => l.id));
+  for (const f of S.features) {
+    if (hidden.has(f.layer) || f.id === S.draw?.feature?.id) continue;
+    const lls = f.coords.map(c => pix2ll(...S.tf.toPix(c[0], c[1])));
+    const sel = S.selectedF === f.id;
+    const st = featureStyle(f);
+    const shape = f.geom === 'polygon' ? L.polygon(lls, { ...st, interactive: false }) : L.polyline(lls, { ...st, interactive: false });
+    if (sel) featuresLayer.addLayer(f.geom === 'polygon' ? L.polygon(lls, { color: '#fff', weight: st.weight + 5, fill: false, interactive: false }) : L.polyline(lls, { color: '#fff', weight: st.weight + 5, interactive: false }));
+    featuresLayer.addLayer(shape);
+    // faixa larga e invisível para facilitar o toque
+    const hit = (f.geom === 'polygon' ? L.polygon : L.polyline)(lls, { color: '#000', opacity: 0, weight: 22, fill: f.geom === 'polygon', fillOpacity: 0 });
+    hit.on('click', e => {
+      L.DomEvent.stopPropagation(e);
+      if (S.draw) return drawAdd(S.tf.toLonLat(...ll2pix(e.latlng)));
+      if (S.measure) { S.measure.push(S.tf.toLonLat(...ll2pix(e.latlng))); return updateMeasure(); }
+      if (S.selectedF === f.id) { S.selectedF = null; renderFeatures(); editFeature(f); }
+      else { S.selectedF = f.id; S.selFAt = e.latlng; if (S.selected) { S.selected = null; renderPoints(); } renderFeatures(); }
+    });
+    if (sel) hit.bindTooltip(`<b>${esc(f.name)}</b> · ${esc(FEATURE_TYPES[f.ftype]?.label || '')}<br>${featureSummary(f)}<br><small>toque de novo para abrir</small>`, { permanent: true, direction: 'top', className: 'sel-tip', sticky: false });
+    featuresLayer.addLayer(hit);
+    if (sel) hit.openTooltip(S.selFAt || lls[Math.floor(lls.length / 2)]);
+  }
+}
+
+async function saveFeature(f) {
+  f.updated = new Date().toISOString();
+  await db.put('features', f);
+  const i = S.features.findIndex(x => x.id === f.id);
+  if (i >= 0) S.features[i] = f; else S.features.push(f);
+  renderFeatures();
+}
+
+function featureName(ftype) {
+  const base = FEATURE_TYPES[ftype]?.label.split(' /')[0] || 'Feição';
+  const re = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} (\\d+)$`);
+  let max = 0;
+  for (const f of S.features) { const m = String(f.name).match(re); if (m) max = Math.max(max, Number(m[1])); }
+  return `${base} ${max + 1}`;
+}
+
+// Desenho: toques no mapa, a mira ou o GPS acrescentam vértices.
+const drawLine = L.polyline([], { color: '#e2cda0', weight: 3, interactive: false }).addTo(lmap);
+const drawDots = L.layerGroup().addTo(lmap);
+function chooseDraw() {
+  if (!S.tf) return toast('Abra um mapa primeiro');
+  openSheet(`
+    <div class="sheet-head"><h2>Desenhar</h2><button class="x" data-close>✕</button></div>
+    <ul class="menu">
+      <li><button data-g="line">〰️ Linha (contato, falha, drenagem…)</button></li>
+      <li><button data-g="polygon">⬠ Polígono (unidade, área…)</button></li>
+    </ul>
+    <p class="hint">Acrescente vértices tocando no mapa, pela mira do centro da tela ou pela sua posição do GPS (bom para seguir um contato andando).</p>`);
+  $('#sheet').querySelectorAll('[data-g]').forEach(b => (b.onclick = () => { closeSheet(); startDraw(b.dataset.g); }));
+}
+function startDraw(geom, feature = null) {
+  if (S.measure) setMeasure(false);
+  S.selected = null; S.selectedF = null;
+  S.draw = { geom, feature, coords: feature ? feature.coords.map(c => [...c]) : [] };
+  $('#drawbar').hidden = false;
+  $('#btn-draw').classList.add('on');
+  renderPoints(); renderFeatures(); updateDraw();
+}
+function endDraw() {
+  S.draw = null;
+  $('#drawbar').hidden = true;
+  $('#btn-draw').classList.remove('on');
+  drawLine.setLatLngs([]); drawDots.clearLayers();
+  renderFeatures();
+}
+function updateDraw() {
+  const d = S.draw;
+  if (!d) return;
+  const lls = d.coords.map(c => pix2ll(...S.tf.toPix(c[0], c[1])));
+  drawLine.setLatLngs(d.geom === 'polygon' && lls.length > 2 ? [...lls, lls[0]] : lls);
+  drawDots.clearLayers();
+  lls.forEach((ll, i) => drawDots.addLayer(L.circleMarker(ll, { radius: i === lls.length - 1 ? 7 : 5, color: '#14213a', weight: 2, fillColor: i === lls.length - 1 ? '#ff1744' : '#e2cda0', fillOpacity: 1, interactive: false })));
+  const n = d.coords.length;
+  let txt = `${d.geom === 'polygon' ? 'Polígono' : 'Linha'} · ${n} vértice${n === 1 ? '' : 's'}`;
+  if (n >= 2) txt += ` · ${d.geom === 'polygon' && n > 2 ? fmtArea(featureArea(d.coords)) : fmtDist(featureLength(d.coords))}`;
+  if (!n) txt += ' · toque no mapa';
+  $('#draw-total').textContent = txt;
+}
+function drawAdd(c) { if (!S.draw) return; S.draw.coords.push(c); updateDraw(); }
+function drawFinish() {
+  const d = S.draw;
+  const min = d.geom === 'polygon' ? 3 : 2;
+  if (d.coords.length < min) return toast(`Precisa de pelo menos ${min} vértices`);
+  if (d.feature) {
+    const f = d.feature;
+    f.coords = d.coords;
+    endDraw();
+    saveFeature(f).then(() => toast(`${f.name}: vértices salvos`));
+    return;
+  }
+  const ftype = d.geom === 'polygon' ? (S.settings.lastPolyType || 'unidade') : (S.settings.lastLineType || 'contato');
+  const f = { id: uid(), geom: d.geom, ftype, name: featureName(ftype), coords: d.coords, layer: activeLayerId(), desc: '', lithology: '', color: '', created: new Date().toISOString() };
+  endDraw();
+  editFeature(f, true);
+}
+
+function editFeature(f, isNew = false) {
+  const opts = Object.entries(FEATURE_TYPES).filter(([, t]) => t.geom === f.geom).map(([k, t]) => `<option value="${k}" ${k === f.ftype ? 'selected' : ''}>${t.label}</option>`).join('');
+  const col = f.color || FEATURE_TYPES[f.ftype]?.color || '#c9ad74';
+  openSheet(`
+    <div class="sheet-head"><h2>${isNew ? 'Nova ' : ''}${f.geom === 'polygon' ? 'polígono' : 'linha'}</h2><button class="x" data-close>✕</button></div>
+    <form id="fform">
+      <div class="row2">
+        <label>Nome<input name="name" value="${esc(f.name)}" autocomplete="off"></label>
+        <label>Tipo<select name="ftype">${opts}</select></label>
+      </div>
+      <div class="row2">
+        <label>Camada<select name="layer">${S.layers.map(l => `<option value="${l.id}" ${l.id === f.layer ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
+        <label>Cor<input name="color" type="color" value="${col}"></label>
+      </div>
+      <div class="coords">${f.coords.length} vértices · ${featureSummary(f)}</div>
+      ${f.geom === 'polygon' ? `<label>Litologia / unidade<input name="lithology" value="${esc(f.lithology)}" autocomplete="off"></label>` : ''}
+      <label>Descrição<textarea name="desc" rows="4">${esc(f.desc)}</textarea></label>
+      <div class="actions">
+        ${isNew ? '<button type="button" class="btn danger" id="f-discard">Descartar</button>' : '<button type="button" class="btn danger" id="f-del">Excluir</button><button type="button" class="btn" id="f-edit">Editar vértices</button>'}
+        <button type="submit" class="btn primary">Salvar</button>
+      </div>
+    </form>`);
+  const fm = $('#fform');
+  let colorTouched = !!f.color;
+  fm.color.oninput = () => { colorTouched = true; };
+  fm.ftype.onchange = () => {
+    if (!colorTouched) fm.color.value = FEATURE_TYPES[fm.ftype.value].color;
+    if (isNew && /^\S+.* \d+$/.test(fm.name.value) && fm.name.value === featureName(f.ftype)) fm.name.value = featureName(fm.ftype.value);
+  };
+  if (isNew) $('#f-discard').onclick = () => { if (confirm('Descartar este desenho?')) closeSheet(); };
+  else {
+    $('#f-del').onclick = async () => {
+      if (!confirm(`Excluir ${f.name}?`)) return;
+      await db.del('features', f.id);
+      S.features = S.features.filter(x => x.id !== f.id);
+      S.selectedF = null;
+      renderFeatures(); closeSheet();
+    };
+    $('#f-edit').onclick = () => { closeSheet(); if (!S.tf) return toast('Abra um mapa primeiro'); startDraw(f.geom, f); toast('Toque no mapa para acrescentar vértices; "Desfazer" apaga o último'); };
+  }
+  fm.onsubmit = async e => {
+    e.preventDefault();
+    const typeColor = FEATURE_TYPES[fm.ftype.value].color;
+    Object.assign(f, {
+      name: fm.name.value.trim() || f.name, ftype: fm.ftype.value, layer: fm.layer.value,
+      color: colorTouched && fm.color.value.toLowerCase() !== typeColor.toLowerCase() ? fm.color.value : '',
+      desc: fm.desc.value, lithology: fm.lithology ? fm.lithology.value.trim() : '',
+    });
+    S.settings[f.geom === 'polygon' ? 'lastPolyType' : 'lastLineType'] = f.ftype;
+    saveSettings();
+    await saveFeature(f);
+    closeSheet();
+    toast(`${f.name} salvo`);
+  };
+}
+
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.12.2';
+const APP_VERSION = '0.13';
 
 // Altura real da tela. No iOS 26, o app aberto pela Tela de Início recebe uma janela mais curta
 // que a tela (falta a altura da barra de status) e corta o que é "fixed" no fim dessa janela.
@@ -1738,6 +2163,12 @@ async function init() {
   $('#btn-add').onclick = () => addPointAtGps();
   $('#btn-rec').onclick = () => (S.rec ? stopRecording() : startRecording());
   $('#btn-points').onclick = showPoints;
+  $('#btn-draw').onclick = () => (S.draw ? drawFinish() : chooseDraw());
+  $('#draw-gps').onclick = () => { if (!S.gps) return toast('Aguardando o sinal do GPS…'); drawAdd([S.gps.lon, S.gps.lat]); };
+  $('#draw-cross').onclick = () => { const c = centerLonLat(); if (c) drawAdd(c); };
+  $('#draw-undo').onclick = () => { if (S.draw?.coords.length) { S.draw.coords.pop(); updateDraw(); } };
+  $('#draw-done').onclick = drawFinish;
+  $('#draw-cancel').onclick = () => { if (!S.draw.coords.length || confirm('Cancelar o desenho?')) endDraw(); };
 
   const saved = await db.get('settings', 'main');
   if (saved) S.settings = { ...DEFAULT_SETTINGS, ...saved };
@@ -1749,6 +2180,8 @@ async function init() {
   S.layers = (await db.get('settings', 'layers')) || [{ id: 'default', name: 'Pontos de campo', visible: true }];
   for (const p of S.points) if (!p.layer || !S.layers.some(l => l.id === p.layer)) p.layer = S.layers[0].id;
   S.tracks = await db.getAll('tracks');
+  S.features = await db.getAll('features');
+  for (const f of S.features) if (!S.layers.some(l => l.id === f.layer)) f.layer = S.layers[0].id;
   S.photos = await db.getAll('photos');
   // Remove fotos de pontos que não chegaram a ser salvos.
   for (const ph of S.photos.filter(ph => !S.points.some(p => p.id === ph.pointId))) db.del('photos', ph.id);
@@ -1785,4 +2218,4 @@ async function init() {
 init().catch(e => { console.error(e); alert('Erro ao iniciar: ' + e.message); });
 
 // Exposto para testes automatizados.
-window.__appmap = { S, importMapFile, openMap, onPosition, lmap, showLibrary };
+window.__appmap = { S, importMapFile, openMap, onPosition, lmap, showLibrary, onClinoOrientation, renderPoints, renderFeatures, editFeature, drawAdd, startDrawForTest: startDraw };

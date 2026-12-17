@@ -33,6 +33,7 @@
 
 <div id="side">
   <button id="btn-rec" class="round rec-btn" aria-label="Gravar caminhamento"><span></span></button>
+  <button id="btn-draw" class="round" aria-label="Desenhar linha ou polígono"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M4 20l1-5L16 4l4 4L9 19z"/><path d="M14 6l4 4"/></svg></button>
   <button id="btn-compass" class="round" aria-label="Bússola">🧭</button>
   <div class="add-row">
     <div id="quick"></div>
@@ -43,6 +44,11 @@
 <div id="measurebar" hidden>
   <span id="measure-total">Toque no mapa para medir</span>
   <button id="measure-undo">Desfazer</button><button id="measure-done">Concluir</button>
+</div>
+
+<div id="drawbar" hidden>
+  <span id="draw-total">Toque no mapa</span>
+  <div class="db-btns"><button id="draw-cross">＋ Mira</button><button id="draw-gps">＋ GPS</button><button id="draw-undo">Desfazer</button><button id="draw-cancel">Cancelar</button><button id="draw-done" class="ok">Concluir</button></div>
 </div>
 
 <footer id="bottombar">

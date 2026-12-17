@@ -1,5 +1,6 @@
 import { lonLatToUtm } from './georef.js';
 import { makeZip } from './zip.js';
+import { STRUCT_KINDS, fmtStruct, strikeOf, structText, otherStructText } from './structs.js';
 
 const xmlEsc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
   // remove caracteres de controle que invalidam XML
@@ -20,9 +21,10 @@ export function pointColumns(TYPES) {
     { key: 'tipo_afloramento', label: 'Tipo de afloramento', get: p => p.outcropType },
     { key: 'litologia', label: 'Litologia', get: p => p.lithology },
     { key: 'descricao', label: 'Descrição do afloramento', get: p => p.outcrop },
-    { key: 'medidas_ln', label: 'Medidas Ln', get: p => p.ln },
-    { key: 'medidas_sn', label: 'Medidas Sn', get: p => p.sn },
+    { key: 'medidas_ln', label: 'Medidas Ln', get: p => structText(p, ['ln']) },
+    { key: 'medidas_sn', label: 'Medidas Sn', get: p => structText(p, ['sn']) },
     { key: 'mineralogia', label: 'Mineralogia', get: p => p.mineralogy },
+    { key: 'outras_estruturas', label: 'Outras medidas estruturais', get: p => otherStructText(p) },
     { key: 'desc_amostra', label: 'Descrição da amostra', get: p => p.sample },
     { key: 'observacoes', label: 'Observações', get: p => p.notes },
     { key: 'fotos', label: 'Fotos (visada)', get: p => p._fotos || '' },
@@ -49,16 +51,29 @@ function rows(points, TYPES) {
   };
 }
 
-export function toGeoJSON(points, TYPES) {
+export function toGeoJSON(points, TYPES, features = []) {
   const { cols, rows: rs } = rows(points, TYPES);
   return JSON.stringify({
     type: 'FeatureCollection',
-    features: rs.map(({ p, values }) => ({
+    features: [...rs.map(({ p, values }) => ({
       type: 'Feature',
       geometry: { type: 'Point', coordinates: p.alt != null ? [p.lon, p.lat, p.alt] : [p.lon, p.lat] },
       properties: Object.fromEntries(cols.map((c, i) => [c.key, values[i]])),
-    })),
+    })), ...features.map(f => ({
+      type: 'Feature',
+      geometry: f.geom === 'polygon' ? { type: 'Polygon', coordinates: [[...f.coords, f.coords[0]]] } : { type: 'LineString', coordinates: f.coords },
+      properties: Object.fromEntries(featureInfo(f).map(([k, v], i) => [FEATURE_KEYS[i], v])),
+    }))],
   }, null, 1);
+}
+
+// Linhas e polígonos desenhados no app
+const FEATURE_KEYS = ['nome', 'tipo', 'litologia', 'descricao', 'medida', 'cor'];
+export function featureInfo(f) {
+  return [
+    ['Nome', f.name], ['Tipo', f._typeLabel || f.ftype], ['Litologia / unidade', f.lithology || ''],
+    ['Descrição', f.desc || ''], ['Medida', f._summary || ''], ['Cor', f._color || f.color || ''],
+  ];
 }
 
 export function toCSV(points, TYPES) {
@@ -71,7 +86,7 @@ export function toCSV(points, TYPES) {
   return [cols.map(c => q(c.label)).join(';'), ...rs.map(r => r.values.map(q).join(';'))].join('\r\n');
 }
 
-export function toKML(points, TYPES, tracks = []) {
+export function toKML(points, TYPES, tracks = [], features = []) {
   const { cols, rows: rs } = rows(points, TYPES);
   const colorKml = hex => 'ff' + hex.slice(5, 7) + hex.slice(3, 5) + hex.slice(1, 3);
   const styles = Object.entries(TYPES).map(([k, t]) =>
@@ -95,12 +110,24 @@ export function toKML(points, TYPES, tracks = []) {
       `<LineString><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><coordinates>${t.pts.map(p => `${p[0]},${p[1]}${p[2] != null ? ',' + p[2] : ''}`).join(' ')}</coordinates></LineString></Placemark>`;
   }).join('\n');
   const trkStyle = '<Style id="trilha"><LineStyle><color>ff0098ff</color><width>4</width></LineStyle></Style>';
+  const fts = features.filter(f => f.coords.length > (f.geom === 'polygon' ? 2 : 1)).map((f, i) => {
+    const col = colorKml(f._color || '#c9ad74');
+    const style = `<Style><LineStyle><color>${col}</color><width>${f.geom === 'polygon' ? 2 : 3}</width></LineStyle><PolyStyle><color>59${col.slice(2)}</color></PolyStyle></Style>`;
+    const info = featureInfo(f);
+    const table = info.map(([k, v]) => v === '' ? '' : `<tr><td style="font-weight:bold;vertical-align:top;padding-right:8px">${xmlEsc(k)}</td><td>${xmlEsc(v).replace(/\n/g, '<br>')}</td></tr>`).join('');
+    const ext = info.map(([k, v], j) => `<Data name="${FEATURE_KEYS[j]}"><displayName>${xmlEsc(k)}</displayName><value>${xmlEsc(v)}</value></Data>`).join('');
+    const cs = (f.geom === 'polygon' ? [...f.coords, f.coords[0]] : f.coords).map(c => `${c[0]},${c[1]}`).join(' ');
+    const geom = f.geom === 'polygon'
+      ? `<Polygon><tessellate>1</tessellate><outerBoundaryIs><LinearRing><coordinates>${cs}</coordinates></LinearRing></outerBoundaryIs></Polygon>`
+      : `<LineString><tessellate>1</tessellate><coordinates>${cs}</coordinates></LineString>`;
+    return `<Placemark><name>${xmlEsc(f.name)}</name>${style}<description><![CDATA[<table>${table.replace(/]]>/g, ']] >')}</table>]]></description><ExtendedData>${ext}</ExtendedData>${geom}</Placemark>`;
+  }).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>App Map</name>\n${styles}\n${trkStyle}\n` +
-    (pms ? `<Folder><name>Pontos</name>\n${pms}\n</Folder>` : '') + (trk ? `<Folder><name>Caminhamentos</name>\n${trk}\n</Folder>` : '') + `</Document></kml>`;
+    (pms ? `<Folder><name>Pontos</name>\n${pms}\n</Folder>` : '') + (fts ? `<Folder><name>Linhas e polígonos</name>\n${fts}\n</Folder>` : '') + (trk ? `<Folder><name>Caminhamentos</name>\n${trk}\n</Folder>` : '') + `</Document></kml>`;
 }
 
-export function toKMZ(points, TYPES, tracks = []) {
-  return makeZip([{ name: 'doc.kml', data: toKML(points, TYPES, tracks) }], 'application/vnd.google-earth.kmz');
+export function toKMZ(points, TYPES, tracks = [], features = []) {
+  return makeZip([{ name: 'doc.kml', data: toKML(points, TYPES, tracks, features) }], 'application/vnd.google-earth.kmz');
 }
 
 const TRACK_KEYS = ['distancia_m', 'duracao', 'subida_m', 'descida_m', 'alt_min_m', 'alt_max_m', 'inicio', 'fim'];
@@ -122,7 +149,7 @@ function trackInfo(t) {
 // GPX 1.1: pontos como waypoints e caminhamentos como trilhas (com altitude e horário).
 export function toGPX(points, tracks = []) {
   const wpts = sortPoints(points).map(p => {
-    const desc = [p.lithology && `Litologia: ${p.lithology}`, p.outcrop && `Afloramento: ${p.outcrop}`, p.ln && `Ln: ${p.ln}`, p.sn && `Sn: ${p.sn}`, p.mineralogy && `Mineralogia: ${p.mineralogy}`, p.sample && `Amostra: ${p.sample}`, p.notes && `Obs.: ${p.notes}`].filter(Boolean).join('\n');
+    const desc = [p.lithology && `Litologia: ${p.lithology}`, p.outcrop && `Afloramento: ${p.outcrop}`, structText(p, ['ln']) && `Ln: ${structText(p, ['ln'])}`, structText(p, ['sn']) && `Sn: ${structText(p, ['sn'])}`, otherStructText(p) && `Estruturas: ${otherStructText(p)}`, p.mineralogy && `Mineralogia: ${p.mineralogy}`, p.sample && `Amostra: ${p.sample}`, p.notes && `Obs.: ${p.notes}`].filter(Boolean).join('\n');
     return `<wpt lat="${p.lat}" lon="${p.lon}">${p.alt != null ? `<ele>${p.alt}</ele>` : ''}${p.created ? `<time>${p.created}</time>` : ''}<name>${xmlEsc(p.name)}</name>${desc ? `<desc>${xmlEsc(desc)}</desc>` : ''}</wpt>`;
   }).join('\n');
   const trks = tracks.filter(t => t.pts.length > 1).map(t =>
@@ -132,7 +159,23 @@ export function toGPX(points, tracks = []) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="App Map" xmlns="http://www.topografix.com/GPX/1/1">\n${wpts}\n${trks}\n</gpx>`;
 }
 
-// Planilha Excel (.xlsx) com a tabela de pontos.
+// Planilha Excel (.xlsx): aba "Pontos" e aba "Estruturas" (uma linha por medida).
+export function structRows(points) {
+  const out = [];
+  for (const p of sortPoints(points)) {
+    const u = lonLatToUtm(p.lon, p.lat);
+    for (const st of p.structures || []) {
+      const k = STRUCT_KINDS[st.kind] || { label: st.kind, geom: 'plane' };
+      const plane = k.geom === 'plane';
+      out.push([p.name, k.label, plane ? 'Plano' : 'Linha', fmtStruct(st), Math.round(st.az), Math.round(st.dip),
+        plane ? Math.round(strikeOf(st.az)) : '', st.method === 'clino' ? 'Clinômetro' : 'Digitada', st.notes || '',
+        utmText(u), Number(p.lat.toFixed(7)), Number(p.lon.toFixed(7))]);
+    }
+  }
+  return out;
+}
+const STRUCT_HEAD = ['Ponto', 'Estrutura', 'Tipo', 'Medida', 'Az. mergulho / caimento (°)', 'Mergulho (°)', 'Direção RHR (°)', 'Método', 'Observação', 'Coordenada (UTM SIRGAS 2000)', 'Latitude', 'Longitude'];
+
 export function toXLSX(points, TYPES) {
   const { cols, rows: rs } = rows(points, TYPES);
   const colName = i => { let s = ''; i++; while (i) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
@@ -141,18 +184,18 @@ export function toXLSX(points, TYPES) {
     if (typeof v === 'number' && Number.isFinite(v)) return `<c r="${ref}" s="${style}"><v>${v}</v></c>`;
     return `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
   };
-  const widths = [8, 26, 18, 18, 45, 22, 22, 28, 45, 30, 12, 12, 12, 9, 10, 10, 10, 10, 18];
-  const sheetRows = [
-    `<row r="1">${cols.map((c, i) => cell(c.label, 1, i, 1)).join('')}</row>`,
-    ...rs.map((r, j) => `<row r="${j + 2}">${r.values.map((v, i) => cell(v, j + 2, i, 2)).join('')}</row>`),
-  ];
-  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+  const sheetXml = (head, data, widths) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <sheetViews><sheetView workbookViewId="0"><pane ySplit="1" xSplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>
-<cols>${cols.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${widths[i] || 14}" customWidth="1"/>`).join('')}</cols>
-<sheetData>${sheetRows.join('')}</sheetData>
-<autoFilter ref="A1:${colName(cols.length - 1)}${rs.length + 1}"/>
+<cols>${head.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${widths[i] || 14}" customWidth="1"/>`).join('')}</cols>
+<sheetData>${[`<row r="1">${head.map((c, i) => cell(c, 1, i, 1)).join('')}</row>`,
+    ...data.map((vals, j) => `<row r="${j + 2}">${vals.map((v, i) => cell(v, j + 2, i, 2)).join('')}</row>`)].join('')}</sheetData>
+<autoFilter ref="A1:${colName(head.length - 1)}${data.length + 1}"/>
 </worksheet>`;
+  const sheets = [
+    { name: 'Pontos', head: cols.map(c => c.label), data: rs.map(r => r.values), widths: [8, 26, 18, 18, 45, 22, 22, 28, 30, 45, 30, 12, 12, 12, 9, 10, 10, 10, 10, 18] },
+    { name: 'Estruturas', head: STRUCT_HEAD, data: structRows(points), widths: [8, 20, 8, 10, 14, 10, 12, 12, 30, 26, 12, 12] },
+  ];
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
@@ -162,12 +205,16 @@ export function toXLSX(points, TYPES) {
 <cellXfs count="3"><xf/><xf fontId="1" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf><xf borderId="1" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf></cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
+  const ct = sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('');
+  const wbSheets = sheets.map((sh, i) => `<sheet name="${sh.name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('');
+  const defs = sheets.map((sh, i) => `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">${sh.name}!$A$1:$${colName(sh.head.length - 1)}$${sh.data.length + 1}</definedName>`).join('');
+  const rels = sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('');
   return makeZip([
-    { name: '[Content_Types].xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>` },
+    { name: '[Content_Types].xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${ct}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>` },
     { name: '_rels/.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
-    { name: 'xl/workbook.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Pontos" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">Pontos!$A$1:$${colName(cols.length - 1)}$${rs.length + 1}</definedName></definedNames></workbook>` },
-    { name: 'xl/_rels/workbook.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
-    { name: 'xl/worksheets/sheet1.xml', data: sheet },
+    { name: 'xl/workbook.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${wbSheets}</sheets><definedNames>${defs}</definedNames></workbook>` },
+    { name: 'xl/_rels/workbook.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
+    ...sheets.map((sh, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: sheetXml(sh.head, sh.data, sh.widths) })),
     { name: 'xl/styles.xml', data: styles },
   ], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 }

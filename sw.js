@@ -1,6 +1,6 @@
 // Service worker: guarda o app inteiro para uso sem internet
 // e os tiles dos mapas online que já foram vistos.
-const CACHE = 'appmap-03119e6afb';
+const CACHE = 'appmap-1d6fdcc113';
 const TILES = 'appmap-tiles-v1';
 const MAX_TILES = 6000;
 const FILES = ["./","./app.js","./banner.jpg","./bg.jpg","./emptyart.png","./icon-180.png","./icon-192.png","./icon-512.png","./leaflet.css","./logo.jpg","./manifest.webmanifest","./pdf.worker.min.mjs","./style.css","./index.html"];

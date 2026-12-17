@@ -245,3 +245,31 @@ html, body { background: #0d1626; }
 html.ios-gap, html.ios-gap body { height: var(--app-h); overflow: hidden; }
 html.ios-gap body { position: relative; }
 html.ios-gap #mapscreen, html.ios-gap #library, html.ios-gap #sheetwrap, html.ios-gap .ph-view, html.ios-gap #busy { position: absolute; top: 0; left: 0; right: 0; height: var(--app-h); }
+
+/* v0.13 — desenho, medidas estruturais e clinômetro */
+#drawbar { position: fixed; top: calc(var(--st) + 128px); left: 76px; right: 76px; z-index: 1001; background: rgba(13,22,38,.95); border: 1px solid #c9ad74; border-radius: 14px; padding: 8px 10px; font-size: 13px; }
+#drawbar[hidden] { display: none; }
+#draw-total { display: block; color: #e2cda0; font-weight: 600; margin-bottom: 6px; }
+.db-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.db-btns button { background: #22314d; border: 0; color: #f3ecdc; border-radius: 10px; padding: 7px 10px; font-size: 13px; }
+.db-btns button.ok { background: #c9ad74; color: #14213a; font-weight: 700; }
+.stsym { pointer-events: none; }
+.stsym svg { overflow: visible; }
+.st-lbl { font: 700 12px -apple-system, system-ui, sans-serif; fill: #111; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+.st-lbl.ln { fill: #1565c0; }
+.st-add { display: grid; grid-template-columns: 1.4fr 1fr 1fr auto; gap: 6px; align-items: center; margin: 6px 0; }
+.st-add select, .st-add input { min-width: 0; }
+.st-list li .li-main small { display: block; }
+.clino { background: #0d1626; color: #f3ecdc; padding: calc(var(--st, 0px) + 12px) 18px calc(var(--sb, 0px) + 16px); overflow-y: auto; gap: 10px; align-items: stretch; }
+.cl-head { display: flex; justify-content: space-between; align-items: center; font-size: 20px; }
+.cl-head .x { background: #22314d; color: #f3ecdc; border: 0; border-radius: 50%; width: 40px; height: 40px; font-size: 18px; }
+.cl-kind select { width: 100%; }
+.cl-tip { color: #c9c2b0; font-size: 14px; margin: 0; }
+.cl-level { display: grid; place-items: center; }
+.cl-read { text-align: center; font-size: 64px; font-weight: 800; color: #e2cda0; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
+.cl-sub { text-align: center; font-size: 15px; color: #f3ecdc; }
+.cl-state { text-align: center; font-size: 15px; min-height: 20px; }
+.cl-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: auto; }
+.cl-btns .btn.on { background: #c9ad74; color: #14213a; }
+#side, #side .add-row, #quick { pointer-events: none; }
+#side button { pointer-events: auto; }

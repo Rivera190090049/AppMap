@@ -152,9 +152,9 @@ export function mapTransform(map) {
 }
 
 // Coordenadas UTM (SIRGAS 2000 ≈ WGS84) para exibição.
-export function lonLatToUtm(lon, lat) {
-  const zone = Math.min(60, Math.floor((lon + 180) / 6) + 1);
-  const south = lat < 0;
+export function lonLatToUtm(lon, lat, forceZone, forceSouth) {
+  const zone = forceZone || Math.min(60, Math.floor((lon + 180) / 6) + 1);
+  const south = forceSouth ?? lat < 0;
   const [e, n] = proj4(WGS84, utm(zone, south, 'sirgas'), [lon, lat]);
   return { zone, south, e, n, band: 'CDEFGHJKLMNPQRSTUVWXX'[Math.floor((lat + 80) / 8)] || '' };
 }
