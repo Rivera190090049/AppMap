@@ -1072,7 +1072,7 @@ function showMenu() {
       <li><button data-act="settings">⚙️ Configurações</button></li>
       <li><button data-act="help">❔ Como usar</button></li>
     </ul>
-    <p class="hint">Versão ${APP_VERSION}</p>`);
+    <p class="hint">Versão ${APP_VERSION} · ${fitHeight.info || ''}</p>`);
   $('#sheet').querySelectorAll('[data-act]').forEach(b => (b.onclick = () => {
     ({ maps: showMaps, layers: () => { closeSheet(); showLibrary('layers'); }, points: showPoints, tracks: showTracks, export: showExport, settings: showSettings, help: showHelp, wake: toggleWake })[b.dataset.act]();
   }));
@@ -1696,13 +1696,19 @@ function layerActions(l) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.12.0';
+const APP_VERSION = '0.12.1';
 
-// Altura real da tela: no app instalado (Tela de Início), usa a altura física do aparelho.
+// Altura real da tela. No iOS 26, o app aberto pela Tela de Início recebe uma janela mais curta
+// que a tela (falta a altura da barra de status) e corta o que é "fixed" no fim dessa janela.
+// Quando isso acontece, o app passa a usar a altura física e posicionamento absoluto.
 function fitHeight() {
   const portrait = window.matchMedia('(orientation: portrait)').matches;
-  const h = navigator.standalone ? (portrait ? Math.max(screen.height, screen.width) : Math.min(screen.height, screen.width)) : window.innerHeight;
+  const phys = portrait ? Math.max(screen.height, screen.width) : Math.min(screen.height, screen.width);
+  const gap = navigator.standalone ? phys - window.innerHeight : 0;
+  const h = gap > 8 ? phys : window.innerHeight;
+  document.documentElement.classList.toggle('ios-gap', gap > 8);
   document.documentElement.style.setProperty('--app-h', `${h}px`);
+  fitHeight.info = `tela ${phys} · janela ${window.innerHeight}${navigator.standalone ? ' · app' : ''}`;
 }
 fitHeight();
 window.addEventListener('resize', fitHeight);
