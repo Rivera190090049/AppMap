@@ -70,7 +70,7 @@ export function toCSV(points, TYPES) {
   return [cols.map(c => q(c.label)).join(';'), ...rs.map(r => r.values.map(q).join(';'))].join('\r\n');
 }
 
-export function toKML(points, TYPES) {
+export function toKML(points, TYPES, tracks = []) {
   const { cols, rows: rs } = rows(points, TYPES);
   const colorKml = hex => 'ff' + hex.slice(5, 7) + hex.slice(3, 5) + hex.slice(1, 3);
   const styles = Object.entries(TYPES).map(([k, t]) =>
@@ -85,11 +85,49 @@ export function toKML(points, TYPES) {
       `<ExtendedData>${ext}</ExtendedData>` +
       `<Point><coordinates>${p.lon},${p.lat}${p.alt != null ? ',' + p.alt : ''}</coordinates></Point></Placemark>`;
   }).join('\n');
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>App Map - pontos</name>\n${styles}\n<Folder><name>Pontos</name>\n${pms}\n</Folder></Document></kml>`;
+  const trk = tracks.filter(t => t.pts.length > 1).map(t => {
+    const info = trackInfo(t);
+    const table = info.map(([k, v]) => `<tr><td style="font-weight:bold;padding-right:8px">${xmlEsc(k)}</td><td>${xmlEsc(v)}</td></tr>`).join('');
+    const ext = info.map(([k, v], i) => `<Data name="${TRACK_KEYS[i]}"><displayName>${xmlEsc(k)}</displayName><value>${xmlEsc(v)}</value></Data>`).join('');
+    return `<Placemark><name>${xmlEsc(t.name)}</name><styleUrl>#trilha</styleUrl><description><![CDATA[<table>${table}</table>]]></description><ExtendedData>${ext}</ExtendedData>` +
+      `<LineString><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><coordinates>${t.pts.map(p => `${p[0]},${p[1]}${p[2] != null ? ',' + p[2] : ''}`).join(' ')}</coordinates></LineString></Placemark>`;
+  }).join('\n');
+  const trkStyle = '<Style id="trilha"><LineStyle><color>ff0098ff</color><width>4</width></LineStyle></Style>';
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>App Map</name>\n${styles}\n${trkStyle}\n` +
+    (pms ? `<Folder><name>Pontos</name>\n${pms}\n</Folder>` : '') + (trk ? `<Folder><name>Caminhamentos</name>\n${trk}\n</Folder>` : '') + `</Document></kml>`;
 }
 
-export function toKMZ(points, TYPES) {
-  return makeZip([{ name: 'doc.kml', data: toKML(points, TYPES) }], 'application/vnd.google-earth.kmz');
+export function toKMZ(points, TYPES, tracks = []) {
+  return makeZip([{ name: 'doc.kml', data: toKML(points, TYPES, tracks) }], 'application/vnd.google-earth.kmz');
+}
+
+const TRACK_KEYS = ['distancia_m', 'duracao', 'subida_m', 'descida_m', 'alt_min_m', 'alt_max_m', 'inicio', 'fim'];
+function trackInfo(t) {
+  const ms = new Date(t.ended) - new Date(t.created);
+  const h = Math.floor(ms / 3600000), m = Math.round(ms % 3600000 / 60000);
+  return [
+    ['Distância percorrida (m)', Math.round(t.dist || 0)],
+    ['Duração', `${h}h${String(m).padStart(2, '0')}`],
+    ['Subida acumulada (m)', Math.round(t.gain || 0)],
+    ['Descida acumulada (m)', Math.round(t.loss || 0)],
+    ['Altitude mínima (m)', t.minAlt != null ? Math.round(t.minAlt) : ''],
+    ['Altitude máxima (m)', t.maxAlt != null ? Math.round(t.maxAlt) : ''],
+    ['Início', new Date(t.created).toLocaleString('pt-BR')],
+    ['Fim', new Date(t.ended).toLocaleString('pt-BR')],
+  ];
+}
+
+// GPX 1.1: pontos como waypoints e caminhamentos como trilhas (com altitude e horário).
+export function toGPX(points, tracks = []) {
+  const wpts = sortPoints(points).map(p => {
+    const desc = [p.lithology && `Litologia: ${p.lithology}`, p.outcrop && `Afloramento: ${p.outcrop}`, p.ln && `Ln: ${p.ln}`, p.sn && `Sn: ${p.sn}`, p.mineralogy && `Mineralogia: ${p.mineralogy}`, p.sample && `Amostra: ${p.sample}`, p.notes && `Obs.: ${p.notes}`].filter(Boolean).join('\n');
+    return `<wpt lat="${p.lat}" lon="${p.lon}">${p.alt != null ? `<ele>${p.alt}</ele>` : ''}${p.created ? `<time>${p.created}</time>` : ''}<name>${xmlEsc(p.name)}</name>${desc ? `<desc>${xmlEsc(desc)}</desc>` : ''}</wpt>`;
+  }).join('\n');
+  const trks = tracks.filter(t => t.pts.length > 1).map(t =>
+    `<trk><name>${xmlEsc(t.name)}</name><desc>${xmlEsc(trackInfo(t).map(([k, v]) => `${k}: ${v}`).join('; '))}</desc><trkseg>` +
+    t.pts.map(p => `<trkpt lat="${p[1]}" lon="${p[0]}">${p[2] != null ? `<ele>${p[2]}</ele>` : ''}${p[4] ? `<time>${new Date(p[4]).toISOString()}</time>` : ''}</trkpt>`).join('') +
+    '</trkseg></trk>').join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="App Map" xmlns="http://www.topografix.com/GPX/1/1">\n${wpts}\n${trks}\n</gpx>`;
 }
 
 // Planilha Excel (.xlsx) com a tabela de pontos.

@@ -1,6 +1,6 @@
 // Armazenamento local (IndexedDB): mapas, pontos e configurações.
 const DB_NAME = 'appmap';
-const VERSION = 1;
+const VERSION = 2;
 let dbp;
 
 function open() {
@@ -12,6 +12,7 @@ function open() {
       if (!db.objectStoreNames.contains('maps')) db.createObjectStore('maps', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('points')) db.createObjectStore('points', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings');
+      if (!db.objectStoreNames.contains('tracks')) db.createObjectStore('tracks', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

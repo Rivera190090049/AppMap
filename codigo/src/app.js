@@ -2,7 +2,7 @@ import L from 'leaflet';
 import { db, uid } from './db.js';
 import { loadMapFile, CrsNeeded } from './loaders.js';
 import { mapTransform, lonLatToUtm, distance, bearing, parseCrs } from './georef.js';
-import { toGeoJSON, toCSV, toKML, toKMZ, toXLSX, shareOrDownload } from './export.js';
+import { toGeoJSON, toCSV, toKML, toKMZ, toXLSX, toGPX, shareOrDownload } from './export.js';
 
 // ------------------------------------------------------------------ Estado
 
@@ -36,6 +36,8 @@ const DEFAULT_SETTINGS = {
   lastMapId: null,
   lastBackup: null,
   defaultType: 'afloramento',
+  naming: 'seq',
+  startDate: null,
 };
 
 const S = {
@@ -46,6 +48,10 @@ const S = {
   overlay: null,
   overlayUrl: null,
   points: [],
+  layers: [],
+  tracks: [],
+  rec: null,
+  libTab: 'maps',
   gps: null,
   heading: null,
   follow: false,
@@ -86,8 +92,8 @@ async function openMap(rec) {
   if (S.overlayUrl) { URL.revokeObjectURL(S.overlayUrl); S.overlayUrl = null; }
   S.current = rec;
   S.tf = rec ? mapTransform(rec) : null;
-  $('#empty').hidden = !!rec;
   $('#map-title').textContent = rec ? rec.name : 'App Map';
+  if (rec) $('#library').hidden = true;
   if (rec) {
     S.overlayUrl = URL.createObjectURL(rec.blob);
     const bounds = L.latLngBounds(pix2ll(0, rec.h), pix2ll(rec.w, 0));
@@ -101,6 +107,7 @@ async function openMap(rec) {
     saveSettings();
   }
   renderPoints();
+  renderTracks();
   renderGps();
   updateScale();
 }
@@ -156,7 +163,9 @@ function pointIcon(p) {
 function renderPoints() {
   pointsLayer.clearLayers();
   if (!S.tf) return;
+  const hidden = new Set(S.layers.filter(l => !l.visible).map(l => l.id));
   for (const p of S.points) {
+    if (hidden.has(p.layer)) continue;
     const [px, py] = S.tf.toPix(p.lon, p.lat);
     if (!insideMap(px, py, 50)) continue;
     const m = L.marker(pix2ll(px, py), { icon: pointIcon(p), keyboard: false });
@@ -165,7 +174,31 @@ function renderPoints() {
   }
 }
 
-function nextName() {
+// Dia de mapeamento contado a partir da data de início (dia 1 = data de início).
+function mappingDay(date = new Date()) {
+  const st = S.settings.startDate;
+  if (!st) return 1;
+  const [y, m, d] = st.split('-').map(Number);
+  const start = new Date(y, m - 1, d);
+  const today = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  return Math.max(1, Math.round((today - start) / 86400000) + 1);
+}
+
+// Numeração "dia.ponto", contada separadamente para cada tipo (cor) de marcador.
+function autoName(type) {
+  const day = mappingDay();
+  const re = new RegExp(`^${day}\\.(\\d+)$`);
+  let max = 0;
+  for (const p of S.points) {
+    if (p.type !== type) continue;
+    const m = String(p.name).trim().match(re);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `${day}.${max + 1}`;
+}
+
+function nextName(type) {
+  if (S.settings.naming === 'dia') return autoName(type);
   const n = S.settings.counter++;
   saveSettings();
   return `${S.settings.prefix}${String(n).padStart(3, '0')}`;
@@ -180,8 +213,9 @@ async function savePoint(p) {
 }
 
 function newPoint(lon, lat, extra = {}) {
+  const type = S.settings.defaultType || 'afloramento';
   return {
-    id: uid(), name: nextName(), type: S.settings.defaultType || 'afloramento',
+    id: uid(), name: nextName(type), type, layer: activeLayerId(),
     lon, lat, alt: null, acc: null, source: 'mapa',
     outcropType: '', lithology: '', mineralogy: '', ln: '', sn: '',
     outcrop: '', sample: '', notes: '',
@@ -216,6 +250,7 @@ function editPoint(p, isNew = false) {
         <label>Nome<input name="name" value="${esc(p.name)}" autocomplete="off"></label>
         <label>Tipo<select name="type">${typeOpts}</select></label>
       </div>
+      <label>Camada<select name="layer">${S.layers.map(l => `<option value="${l.id}" ${l.id === p.layer ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
       <div class="coords" id="pcoords">${fmtCoords(p.lon, p.lat)}${p.acc != null ? `<br>Precisão ±${Math.round(p.acc)} m` : ''}${p.alt != null ? ` · Alt. ${Math.round(p.alt)} m` : ''}</div>
       <button type="button" class="btn small" id="use-gps">Usar posição atual do GPS</button>
       <div class="row2">
@@ -240,6 +275,13 @@ function editPoint(p, isNew = false) {
       </div>
     </form>`);
   const f = $('#pform');
+  if (isNew && S.settings.naming === 'dia') {
+    // Ao trocar o tipo de marcador, o nome automático acompanha (se não foi editado à mão).
+    let auto = f.name.value;
+    f.type.onchange = () => {
+      if (f.name.value === auto) { auto = autoName(f.type.value); f.name.value = auto; }
+    };
+  }
   $('#use-gps').onclick = () => {
     if (!S.gps) return toast('Sem sinal de GPS ainda');
     Object.assign(p, { lon: S.gps.lon, lat: S.gps.lat, alt: S.gps.alt, acc: S.gps.acc, source: 'gps' });
@@ -266,7 +308,7 @@ function editPoint(p, isNew = false) {
     Object.assign(p, {
       name: f.name.value.trim() || p.name, type: f.type.value,
       outcropType: f.outcropType.value.trim(), lithology: f.lithology.value.trim(), mineralogy: f.mineralogy.value.trim(),
-      ln: f.ln.value.trim(), sn: f.sn.value.trim(),
+      ln: f.ln.value.trim(), sn: f.sn.value.trim(), layer: f.layer.value,
       outcrop: f.outcrop.value, sample: f.sample.value, notes: f.notes.value,
     });
     S.settings.defaultType = p.type;
@@ -284,6 +326,7 @@ let gpsMarker, accCircle;
 function onPosition(pos) {
   const c = pos.coords;
   S.gps = { lon: c.longitude, lat: c.latitude, acc: c.accuracy, alt: c.altitude, speed: c.speed, gpsHeading: c.heading, t: pos.timestamp };
+  recordFix(S.gps);
   renderGps();
 }
 
@@ -297,8 +340,8 @@ function northAngle(lon, lat) {
 function renderGps() {
   const info = $('#info');
   const g = S.gps;
-  if (!g) { info.innerHTML = '<span class="muted">Aguardando GPS…</span>'; return; }
-  let html = `${fmtCoords(g.lon, g.lat)}<br>±${Math.round(g.acc)} m${g.alt != null ? ` · Alt. ${Math.round(g.alt)} m` : ''}`;
+  if (!g) { info.innerHTML = recInfoHtml() + '<span class="muted">Aguardando GPS…</span>'; bindTargetStop(); return; }
+  let html = recInfoHtml() + `${fmtCoords(g.lon, g.lat)}<br>±${Math.round(g.acc)} m${g.alt != null ? ` · Alt. ${Math.round(g.alt)} m` : ''}`;
   if (S.target) {
     const d = distance(g.lon, g.lat, S.target.lon, S.target.lat);
     const b = bearing(g.lon, g.lat, S.target.lon, S.target.lat);
@@ -335,6 +378,8 @@ function renderGps() {
 function bindTargetStop() {
   const b = $('#stop-target');
   if (b) b.onclick = () => setTarget(null);
+  const r = $('#stop-rec');
+  if (r) r.onclick = stopRecording;
 }
 
 function setTarget(p) {
@@ -398,6 +443,7 @@ async function importMapFile(file, crsOverride) {
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
     const r = await loadMapFile(file, { maxPx: Number(S.settings.quality) || DEFAULT_SETTINGS.quality, crsOverride });
     const rec = { id: uid(), name: file.name.replace(/\.(pdf|tiff?)$/i, ''), created: new Date().toISOString(), ...r };
+    rec.thumb = await makeThumb(r.blob).catch(() => null);
     await db.put('maps', rec);
     S.maps.push(rec);
     hideBusy();
@@ -444,42 +490,7 @@ function containsGps(rec) {
   return px >= 0 && py >= 0 && px <= rec.w && py <= rec.h;
 }
 
-function showMaps() {
-  const items = S.maps.map(m => `
-    <li data-id="${m.id}" class="${S.current?.id === m.id ? 'active' : ''}">
-      <div class="li-main" data-open="${m.id}">
-        <b>${esc(m.name)}</b>
-        <small>${m.source} · ${new Date(m.created).toLocaleDateString('pt-BR')}${containsGps(m) ? ' · <span class="here">📍 você está aqui</span>' : ''}</small>
-      </div>
-      <button class="icon" data-rename="${m.id}" title="Renomear">✎</button>
-      <button class="icon" data-del="${m.id}" title="Excluir">🗑</button>
-    </li>`).join('');
-  openSheet(`
-    <div class="sheet-head"><h2>Mapas</h2><button class="x" data-close>✕</button></div>
-    <label class="btn primary file">Importar mapa (GeoPDF ou GeoTIFF)
-      <input type="file" id="mapfile" accept=".pdf,.tif,.tiff,application/pdf,image/tiff" hidden></label>
-    <ul class="list">${items || '<li class="muted">Nenhum mapa ainda.</li>'}</ul>`);
-  $('#mapfile').onchange = e => { const f = e.target.files[0]; if (f) importMapFile(f); };
-  const sheet = $('#sheet');
-  sheet.querySelectorAll('[data-open]').forEach(el => (el.onclick = () => { openMap(S.maps.find(m => m.id === el.dataset.open)); closeSheet(); }));
-  sheet.querySelectorAll('[data-rename]').forEach(el => (el.onclick = async () => {
-    const m = S.maps.find(x => x.id === el.dataset.rename);
-    const n = prompt('Novo nome do mapa', m.name);
-    if (!n) return;
-    m.name = n.trim();
-    await db.put('maps', m);
-    if (S.current?.id === m.id) $('#map-title').textContent = m.name;
-    showMaps();
-  }));
-  sheet.querySelectorAll('[data-del]').forEach(el => (el.onclick = async () => {
-    const m = S.maps.find(x => x.id === el.dataset.del);
-    if (!confirm(`Remover o mapa "${m.name}" do app? Os pontos não são apagados.`)) return;
-    await db.del('maps', m.id);
-    S.maps = S.maps.filter(x => x.id !== m.id);
-    if (S.current?.id === m.id) await openMap(S.maps[0] || null);
-    showMaps();
-  }));
-}
+function showMaps() { showLibrary('maps'); }
 
 // ------------------------------------------------------------------ Lista de pontos
 
@@ -533,17 +544,19 @@ function showExport() {
       <button class="btn" id="ex-kml">KML</button>
       <button class="btn" id="ex-geojson">GeoJSON</button>
       <button class="btn" id="ex-csv">CSV</button>
+      <button class="btn" id="ex-gpx">GPX</button>
     </div>
     <h3>Restaurar</h3>
     <label class="btn file">Restaurar backup (.json)<input type="file" id="restore" accept=".json,application/json" hidden></label>`);
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
   $('#ex-geojson').onclick = () => shareOrDownload(new Blob([toGeoJSON(S.points, TYPES)], { type: 'application/geo+json' }), `pontos-${stamp}.geojson`);
-  $('#ex-kml').onclick = () => shareOrDownload(new Blob([toKML(S.points, TYPES)], { type: 'application/vnd.google-earth.kml+xml' }), `pontos-${stamp}.kml`);
-  $('#ex-kmz').onclick = () => shareOrDownload(toKMZ(S.points, TYPES), `pontos-${stamp}.kmz`);
+  $('#ex-kml').onclick = () => shareOrDownload(new Blob([toKML(S.points, TYPES, S.tracks)], { type: 'application/vnd.google-earth.kml+xml' }), `pontos-${stamp}.kml`);
+  $('#ex-kmz').onclick = () => shareOrDownload(toKMZ(S.points, TYPES, S.tracks), `pontos-${stamp}.kmz`);
   $('#ex-xlsx').onclick = () => shareOrDownload(toXLSX(S.points, TYPES), `tabela-pontos-${stamp}.xlsx`);
+  $('#ex-gpx').onclick = () => shareOrDownload(new Blob([toGPX(S.points, S.tracks)], { type: 'application/gpx+xml' }), `appmap-${stamp}.gpx`);
   $('#ex-csv').onclick = () => shareOrDownload(new Blob(['\ufeff' + toCSV(S.points, TYPES)], { type: 'text/csv' }), `pontos-${stamp}.csv`);
   $('#ex-backup').onclick = async () => {
-    const data = { app: 'App Map', version: 1, exported: new Date().toISOString(), settings: S.settings, points: S.points };
+    const data = { app: 'App Map', version: 1, exported: new Date().toISOString(), settings: S.settings, layers: S.layers, points: S.points, tracks: S.tracks.map(({ _ref, ...t }) => t) };
     const ok = await shareOrDownload(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }), `backup-appmap-${stamp}.json`);
     if (ok) { S.settings.lastBackup = new Date().toISOString(); saveSettings(); showExport(); }
   };
@@ -553,6 +566,10 @@ function showExport() {
     try {
       const data = JSON.parse(await f.text());
       if (!Array.isArray(data.points)) throw new Error('arquivo sem pontos');
+      for (const l of data.layers || []) if (!S.layers.some(x => x.id === l.id)) S.layers.push(l);
+      for (const p of data.points) if (!p.layer || !S.layers.some(l => l.id === p.layer)) p.layer = S.layers[0].id;
+      await saveLayers();
+      for (const t of data.tracks || []) if (!S.tracks.some(x => x.id === t.id)) { if (!S.layers.some(l => l.id === t.layer)) t.layer = S.layers[0].id; await db.put('tracks', t); S.tracks.push(t); }
       let added = 0, updated = 0;
       for (const p of data.points) {
         const cur = S.points.find(x => x.id === p.id);
@@ -580,8 +597,14 @@ function showSettings() {
     <form id="sform">
       <label>Modelo de descrição da amostra<textarea name="template" rows="10">${esc(s.template)}</textarea></label>
       <button type="button" class="btn small" id="tpl-reset">Voltar ao modelo padrão</button>
+      <label>Nome automático dos pontos<select name="naming">
+        <option value="seq" ${s.naming !== 'dia' ? 'selected' : ''}>Sequencial (P001, P002…)</option>
+        <option value="dia" ${s.naming === 'dia' ? 'selected' : ''}>Dia.ponto por cor do marcador (1.1, 1.2…)</option>
+      </select></label>
+      <label>Início do mapeamento (dia 1)<input name="startDate" type="date" value="${esc(s.startDate || new Date().toLocaleDateString('sv-SE'))}"></label>
+      <p class="hint">No modo dia.ponto, cada cor de marcador tem sua própria contagem: o 3º ponto vermelho do dia 2 vira 2.3. Hoje é o dia <b id="day-now">${mappingDay()}</b>.</p>
       <div class="row2">
-        <label>Prefixo dos pontos<input name="prefix" value="${esc(s.prefix)}"></label>
+        <label>Prefixo (modo sequencial)<input name="prefix" value="${esc(s.prefix)}"></label>
         <label>Próximo número<input name="counter" type="number" min="1" value="${s.counter}"></label>
       </div>
       <label>Declinação magnética (°, oeste negativo)<input name="declination" type="number" step="0.1" value="${s.declination}"></label>
@@ -595,11 +618,12 @@ function showSettings() {
       <div class="actions"><button class="btn primary" type="submit">Salvar</button></div>
     </form>`);
   const f = $('#sform');
+  f.startDate.onchange = () => { const old = s.startDate; s.startDate = f.startDate.value; $('#day-now').textContent = mappingDay(); s.startDate = old; };
   $('#tpl-reset').onclick = () => { f.template.value = DEFAULT_TEMPLATE; };
   f.onsubmit = async e => {
     e.preventDefault();
     Object.assign(s, {
-      template: f.template.value, prefix: f.prefix.value, counter: Math.max(1, parseInt(f.counter.value) || 1),
+      template: f.template.value, prefix: f.prefix.value, naming: f.naming.value, startDate: f.startDate.value || null, counter: Math.max(1, parseInt(f.counter.value) || 1),
       declination: parseFloat(f.declination.value) || 0, showLabels: f.showLabels.checked, quality: Number(f.quality.value),
     });
     await saveSettings();
@@ -615,8 +639,10 @@ function showMenu() {
   openSheet(`
     <div class="sheet-head"><h2>App Map</h2><button class="x" data-close>✕</button></div>
     <ul class="menu">
-      <li><button data-act="maps">🗺️ Mapas</button></li>
+      <li><button data-act="maps">🗺️ Biblioteca de mapas</button></li>
+      <li><button data-act="layers">🗂️ Camadas</button></li>
       <li><button data-act="points">📍 Pontos</button></li>
+      <li><button data-act="tracks">🥾 Caminhamentos</button></li>
       <li><button data-act="export">💾 Exportar e backup</button></li>
       <li><button data-act="wake">${S.wakeLock ? '🔆 Tela sempre ligada: ativada' : '🔅 Manter a tela ligada'}</button></li>
       <li><button data-act="settings">⚙️ Configurações</button></li>
@@ -624,7 +650,7 @@ function showMenu() {
     </ul>
     <p class="hint">Versão ${APP_VERSION}</p>`);
   $('#sheet').querySelectorAll('[data-act]').forEach(b => (b.onclick = () => {
-    ({ maps: showMaps, points: showPoints, export: showExport, settings: showSettings, help: showHelp, wake: toggleWake })[b.dataset.act]();
+    ({ maps: showMaps, layers: () => { closeSheet(); showLibrary('layers'); }, points: showPoints, tracks: showTracks, export: showExport, settings: showSettings, help: showHelp, wake: toggleWake })[b.dataset.act]();
   }));
 }
 
@@ -680,25 +706,425 @@ function toast(msg) {
 function showBusy(html) { $('#busy-msg').innerHTML = html; $('#busy').hidden = false; }
 function hideBusy() { $('#busy').hidden = true; }
 
+// ------------------------------------------------------------------ Caminhamento (trilhas)
+
+const tracksLayer = L.layerGroup().addTo(lmap);
+let liveLine = null;
+const REC_MAX_ACC = 30; // ignora posições com precisão pior que isso (m)
+const ELEV_STEP = 5; // histerese para ganho/perda de altitude (m)
+
+function fmtDist(m) { return m >= 1000 ? `${(m / 1000).toFixed(2).replace('.', ',')} km` : `${Math.round(m)} m`; }
+function fmtDur(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60;
+  return `${h ? h + 'h' : ''}${String(m).padStart(h ? 2 : 1, '0')}min${h ? '' : ' ' + String(ss).padStart(2, '0') + 's'}`;
+}
+
+function trackStats(t) {
+  // Recalcula tudo a partir dos pontos (usado ao parar e para trilhas restauradas).
+  let dist = 0, gain = 0, loss = 0, ref = null, min = Infinity, max = -Infinity;
+  for (let i = 0; i < t.pts.length; i++) {
+    const [lon, lat, alt] = t.pts[i];
+    if (i) dist += distance(t.pts[i - 1][0], t.pts[i - 1][1], lon, lat);
+    if (alt != null) {
+      min = Math.min(min, alt); max = Math.max(max, alt);
+      if (ref == null) ref = alt;
+      else if (alt - ref >= ELEV_STEP) { gain += alt - ref; ref = alt; }
+      else if (ref - alt >= ELEV_STEP) { loss += ref - alt; ref = alt; }
+    }
+  }
+  Object.assign(t, { dist, gain, loss, minAlt: Number.isFinite(min) ? min : null, maxAlt: Number.isFinite(max) ? max : null });
+  return t;
+}
+
+function recordFix(g) {
+  const t = S.rec;
+  if (!t || g.acc > REC_MAX_ACC) return;
+  const last = t.pts[t.pts.length - 1];
+  const now = g.t || Date.now();
+  if (last) {
+    const d = distance(last[0], last[1], g.lon, g.lat);
+    // Evita "andar parado": exige deslocamento maior que o ruído do GPS.
+    if (d < Math.max(4, g.acc * 0.6)) return;
+    t.dist += d;
+  }
+  const alt = g.alt != null ? Math.round(g.alt * 10) / 10 : null;
+  t.pts.push([+g.lon.toFixed(7), +g.lat.toFixed(7), alt, Math.round(g.acc), now]);
+  if (alt != null) {
+    t.minAlt = t.minAlt == null ? alt : Math.min(t.minAlt, alt);
+    t.maxAlt = t.maxAlt == null ? alt : Math.max(t.maxAlt, alt);
+    if (t._ref == null) t._ref = alt;
+    else if (alt - t._ref >= ELEV_STEP) { t.gain += alt - t._ref; t._ref = alt; }
+    else if (t._ref - alt >= ELEV_STEP) { t.loss += t._ref - alt; t._ref = alt; }
+  }
+  t.ended = new Date(now).toISOString();
+  if (t.pts.length % 5 === 0) db.put('tracks', t);
+  if (S.tf) {
+    const ll = pix2ll(...S.tf.toPix(g.lon, g.lat));
+    if (!liveLine) liveLine = L.polyline([], { color: '#ff1744', weight: 4, opacity: .9, interactive: false }).addTo(lmap);
+    liveLine.addLatLng(ll);
+  }
+}
+
+function renderTracks() {
+  tracksLayer.clearLayers();
+  if (liveLine) { lmap.removeLayer(liveLine); liveLine = null; }
+  if (!S.tf) return;
+  const hidden = new Set(S.layers.filter(l => !l.visible).map(l => l.id));
+  for (const t of S.tracks) {
+    if (t.id === S.rec?.id || hidden.has(t.layer) || t.pts.length < 2) continue;
+    const line = L.polyline(t.pts.map(p => pix2ll(...S.tf.toPix(p[0], p[1]))), { color: '#ff9800', weight: 4, opacity: .85 });
+    line.on('click', () => showTrack(t));
+    tracksLayer.addLayer(line);
+  }
+  if (S.rec) liveLine = L.polyline(S.rec.pts.map(p => pix2ll(...S.tf.toPix(p[0], p[1]))), { color: '#ff1744', weight: 4, opacity: .9, interactive: false }).addTo(lmap);
+}
+
+async function startRecording(resume) {
+  if (!resume) {
+    const now = new Date();
+    S.rec = {
+      id: uid(), name: `Caminhamento ${now.toLocaleDateString('pt-BR')} ${now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`,
+      layer: activeLayerId(), created: now.toISOString(), ended: now.toISOString(), pts: [], dist: 0, gain: 0, loss: 0, minAlt: null, maxAlt: null,
+    };
+    S.tracks.push(S.rec);
+    await db.put('tracks', S.rec);
+    S.settings.recordingId = S.rec.id;
+    await saveSettings();
+    if (S.gps) recordFix(S.gps);
+    toast('Gravando caminhamento. Mantenha o app aberto e a tela ligada.');
+  }
+  $('#btn-rec').classList.add('on');
+  if (!S.wakeLock && 'wakeLock' in navigator) navigator.wakeLock.request('screen').then(w => (S.wakeLock = w)).catch(() => {});
+  renderTracks();
+  renderGps();
+  if (!startRecording.timer) startRecording.timer = setInterval(() => S.rec && renderGps(), 1000);
+}
+
+async function stopRecording() {
+  const t = S.rec;
+  if (!t) return;
+  if (!confirm(`Parar o caminhamento? Percorrido: ${fmtDist(t.dist)}.`)) return;
+  S.rec = null;
+  delete t._ref;
+  trackStats(t);
+  await db.put('tracks', t);
+  S.settings.recordingId = null;
+  await saveSettings();
+  clearInterval(startRecording.timer); startRecording.timer = 0;
+  $('#btn-rec').classList.remove('on');
+  renderTracks(); renderGps();
+  showTrack(t);
+}
+
+function recInfoHtml() {
+  const t = S.rec;
+  if (!t) return '';
+  const dur = Date.now() - new Date(t.created).getTime();
+  return `<div class="rec">● ${fmtDist(t.dist)} · ${fmtDur(dur)}${t.gain || t.loss ? ` · ↑${Math.round(t.gain)} ↓${Math.round(t.loss)} m` : ''} <button id="stop-rec">parar</button></div>`;
+}
+
+function profileSvg(t) {
+  const pts = t.pts.filter(p => p[2] != null);
+  if (pts.length < 2) return '<p class="hint">Sem dados de altitude suficientes para o perfil.</p>';
+  const W = 340, H = 120, pad = 28;
+  let d = 0;
+  const xs = [0];
+  for (let i = 1; i < pts.length; i++) { d += distance(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]); xs.push(d); }
+  const min = Math.min(...pts.map(p => p[2])), max = Math.max(...pts.map(p => p[2]));
+  const span = Math.max(10, max - min);
+  const X = x => pad + x / (d || 1) * (W - pad - 6), Y = a => 8 + (1 - (a - min) / span) * (H - 28);
+  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${X(xs[i]).toFixed(1)},${Y(p[2]).toFixed(1)}`).join('');
+  return `<svg class="profile" viewBox="0 0 ${W} ${H}" width="100%">
+    <path d="${path}L${X(d)},${H - 20}L${X(0)},${H - 20}Z" fill="rgba(255,152,0,.25)"/>
+    <path d="${path}" fill="none" stroke="#ff9800" stroke-width="2"/>
+    <text x="2" y="${Y(max) + 4}" class="ax">${Math.round(max)}</text><text x="2" y="${Y(min) + 4}" class="ax">${Math.round(min)}</text>
+    <text x="${pad}" y="${H - 4}" class="ax">0</text><text x="${W - 6}" y="${H - 4}" class="ax" text-anchor="end">${fmtDist(d)}</text>
+  </svg>`;
+}
+
+function showTrack(t) {
+  const dur = new Date(t.ended).getTime() - new Date(t.created).getTime();
+  const layer = S.layers.find(l => l.id === t.layer);
+  openSheet(`
+    <div class="sheet-head"><h2>${esc(t.name)}</h2><button class="x" data-close>✕</button></div>
+    <div class="stats">
+      <div><b>${fmtDist(t.dist)}</b><small>percorrido</small></div>
+      <div><b>${fmtDur(dur)}</b><small>duração</small></div>
+      <div><b>↑${Math.round(t.gain || 0)} m</b><small>subida</small></div>
+      <div><b>↓${Math.round(t.loss || 0)} m</b><small>descida</small></div>
+      <div><b>${t.minAlt != null ? Math.round(t.minAlt) + ' m' : '–'}</b><small>alt. mínima</small></div>
+      <div><b>${t.maxAlt != null ? Math.round(t.maxAlt) + ' m' : '–'}</b><small>alt. máxima</small></div>
+    </div>
+    <h3>Perfil de altitude</h3>
+    ${profileSvg(t)}
+    <p class="hint">Camada: ${esc(layer?.name || '')} · ${new Date(t.created).toLocaleString('pt-BR')} · ${t.pts.length} posições. A altitude do GPS do iPhone costuma variar ±10–20 m.</p>
+    <div class="row3">
+      <button class="btn" data-a="gpx">GPX</button>
+      <button class="btn" data-a="kmz">KMZ</button>
+      <button class="btn" data-a="show">Ver no mapa</button>
+    </div>
+    <div class="actions">
+      <button class="btn danger" data-a="del">Excluir</button>
+      <button class="btn" data-a="rename">Renomear</button>
+    </div>`);
+  const fname = t.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '_');
+  const act = {
+    gpx: () => shareOrDownload(new Blob([toGPX([], [t])], { type: 'application/gpx+xml' }), `${fname}.gpx`),
+    kmz: () => shareOrDownload(toKMZ([], TYPES, [t]), `${fname}.kmz`),
+    show: () => {
+      if (!S.tf) return toast('Abra um mapa primeiro');
+      const b = L.latLngBounds(t.pts.map(p => pix2ll(...S.tf.toPix(p[0], p[1]))));
+      closeSheet(); setFollow(false); lmap.fitBounds(b.pad(0.2));
+    },
+    rename: async () => { const n = prompt('Nome do caminhamento', t.name); if (!n) return; t.name = n.trim(); await db.put('tracks', t); showTrack(t); },
+    del: async () => {
+      if (!confirm(`Excluir "${t.name}"?`)) return;
+      await db.del('tracks', t.id);
+      S.tracks = S.tracks.filter(x => x.id !== t.id);
+      renderTracks(); closeSheet();
+    },
+  };
+  $('#sheet').querySelectorAll('[data-a]').forEach(b => (b.onclick = () => act[b.dataset.a]()));
+}
+
+function showTracks() {
+  const rows = [...S.tracks].sort((a, b) => (a.created < b.created ? 1 : -1)).map(t => `
+    <li><div class="li-main" data-tr="${t.id}"><b>${esc(t.name)}</b>${t.id === S.rec?.id ? ' <span class="pill rec-pill">gravando</span>' : ''}
+      <small>${fmtDist(t.dist)} · ↑${Math.round(t.gain || 0)} ↓${Math.round(t.loss || 0)} m · ${esc(S.layers.find(l => l.id === t.layer)?.name || '')}</small></div></li>`).join('');
+  openSheet(`
+    <div class="sheet-head"><h2>Caminhamentos (${S.tracks.length})</h2><button class="x" data-close>✕</button></div>
+    <ul class="list">${rows || '<li class="muted">Nenhum caminhamento. No mapa, toque em ⏺ para começar a gravar.</li>'}</ul>`);
+  $('#sheet').querySelectorAll('[data-tr]').forEach(el => (el.onclick = () => showTrack(S.tracks.find(t => t.id === el.dataset.tr))));
+}
+
+// ------------------------------------------------------------------ Biblioteca (tela inicial)
+
+const ICON_MAP = '<svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></svg>';
+const ICON_LAYERS = '<svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg>';
+
+async function makeThumb(blob) {
+  const bmp = await createImageBitmap(blob);
+  const w = 480, h = Math.max(1, Math.round(bmp.height * w / bmp.width));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = Math.min(h, 360);
+  const ctx = c.getContext('2d');
+  // Recorte central para o cartão
+  const sh = Math.min(bmp.height, bmp.width * c.height / w);
+  ctx.drawImage(bmp, 0, (bmp.height - sh) / 2, bmp.width, sh, 0, 0, w, c.height);
+  bmp.close?.();
+  return new Promise(res => c.toBlob(b => { c.width = c.height = 1; res(b); }, 'image/jpeg', 0.8));
+}
+
+const thumbUrls = new Map();
+function thumbUrl(m) {
+  if (!m.thumb) return null;
+  if (!thumbUrls.has(m.id)) thumbUrls.set(m.id, URL.createObjectURL(m.thumb));
+  return thumbUrls.get(m.id);
+}
+
+function showLibrary(tab = S.libTab) {
+  S.libTab = tab;
+  closeSheet();
+  $('#library').hidden = false;
+  document.querySelectorAll('#library .seg button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  $('#lib-add').setAttribute('aria-label', tab === 'layers' ? 'Nova camada' : 'Importar mapa');
+  tab === 'layers' ? renderLayersTab() : renderMapsTab();
+}
+
+function fmtDate(iso) { return iso ? new Date(iso).toLocaleDateString('pt-BR') : ''; }
+
+function renderMapsTab() {
+  const el = $('#lib-content');
+  if (!S.maps.length) {
+    el.innerHTML = `<div class="lib-empty">${ICON_MAP}<h2>Nenhum mapa ainda</h2>
+      <p>Toque em ＋ para importar um GeoPDF ou GeoTIFF. Cada mapa fica guardado no iPhone e funciona sem internet.</p>
+      <button class="btn primary" id="lib-empty-add">Importar mapa</button></div>`;
+    $('#lib-empty-add').onclick = () => $('#lib-file').click();
+    return;
+  }
+  const here = new Set(S.maps.filter(containsGps).map(m => m.id));
+  const list = [...S.maps].sort((a, b) => (here.has(b.id) - here.has(a.id)) || ((b.opened || b.created) > (a.opened || a.created) ? 1 : -1));
+  el.innerHTML = `<div class="cards">${list.map(m => {
+    const url = thumbUrl(m);
+    return `<article class="card" data-open="${m.id}">
+      <div class="thumb" ${url ? `style="background-image:url(${url})"` : ''}>${url ? '' : ICON_MAP}
+        ${here.has(m.id) ? '<span class="badge">📍 Você está aqui</span>' : ''}</div>
+      <div class="card-body">
+        <div class="card-text"><b>${esc(m.name)}</b><small>${m.source} · ${(c => `${c} ponto${c === 1 ? '' : 's'}`)(countPointsIn(m))} · ${fmtDate(m.created)}</small></div>
+        <button class="icon" data-more="${m.id}" aria-label="Opções">⋯</button>
+      </div></article>`;
+  }).join('')}</div>`;
+  el.querySelectorAll('[data-open]').forEach(c => (c.onclick = e => {
+    if (e.target.closest('[data-more]')) return;
+    const m = S.maps.find(x => x.id === c.dataset.open);
+    m.opened = new Date().toISOString();
+    db.put('maps', m);
+    openMap(m);
+  }));
+  el.querySelectorAll('[data-more]').forEach(b => (b.onclick = () => mapActions(S.maps.find(x => x.id === b.dataset.more))));
+  // Gera miniaturas que faltam (mapas importados antes desta versão)
+  S.maps.filter(m => !m.thumb && !m._thumbTried).forEach(async m => {
+    m._thumbTried = true;
+    try { m.thumb = await makeThumb(m.blob); await db.put('maps', { ...m, _thumbTried: undefined }); if (!$('#library').hidden && S.libTab === 'maps') renderMapsTab(); } catch { /* ignora */ }
+  });
+}
+
+function countPointsIn(m) {
+  const tf = mapTransform(m);
+  let n = 0;
+  for (const p of S.points) {
+    const [px, py] = tf.toPix(p.lon, p.lat);
+    if (px >= 0 && py >= 0 && px <= m.w && py <= m.h) n++;
+  }
+  return n;
+}
+
+function mapActions(m) {
+  openSheet(`
+    <div class="sheet-head"><h2>${esc(m.name)}</h2><button class="x" data-close>✕</button></div>
+    <ul class="menu">
+      <li><button data-a="open">🗺️ Abrir mapa</button></li>
+      <li><button data-a="rename">✎ Renomear</button></li>
+      <li><button data-a="kmz">📤 Exportar pontos deste mapa (KMZ)</button></li>
+      <li><button data-a="xlsx">📊 Tabela dos pontos deste mapa (Excel)</button></li>
+      <li><button data-a="del" class="danger-text">🗑 Remover mapa</button></li>
+    </ul>
+    <p class="hint">${m.source} · ${m.w}×${m.h} px · importado em ${fmtDate(m.created)}</p>`);
+  const pts = () => { const tf = mapTransform(m); return S.points.filter(p => { const [x, y] = tf.toPix(p.lon, p.lat); return x >= 0 && y >= 0 && x <= m.w && y <= m.h; }); };
+  const fname = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '_');
+  const act = {
+    open: () => openMap(m),
+    rename: async () => {
+      const n = prompt('Novo nome do mapa', m.name);
+      if (!n) return;
+      m.name = n.trim();
+      await db.put('maps', m);
+      if (S.current?.id === m.id) $('#map-title').textContent = m.name;
+      showLibrary('maps');
+    },
+    kmz: () => shareOrDownload(toKMZ(pts(), TYPES), `${fname(m.name)}-pontos.kmz`),
+    xlsx: () => shareOrDownload(toXLSX(pts(), TYPES), `${fname(m.name)}-tabela.xlsx`),
+    del: async () => {
+      if (!confirm(`Remover o mapa "${m.name}" do app? Os pontos não são apagados.`)) return;
+      await db.del('maps', m.id);
+      S.maps = S.maps.filter(x => x.id !== m.id);
+      if (thumbUrls.has(m.id)) { URL.revokeObjectURL(thumbUrls.get(m.id)); thumbUrls.delete(m.id); }
+      if (S.current?.id === m.id) await openMap(null);
+      showLibrary('maps');
+    },
+  };
+  $('#sheet').querySelectorAll('[data-a]').forEach(b => (b.onclick = () => act[b.dataset.a]()));
+}
+
+// ------------------------------------------------------------------ Camadas de pontos
+
+async function saveLayers() { await db.put('settings', S.layers, 'layers'); }
+function activeLayerId() {
+  const id = S.settings.activeLayer;
+  return S.layers.some(l => l.id === id) ? id : S.layers[0].id;
+}
+
+function renderLayersTab() {
+  const el = $('#lib-content');
+  const active = activeLayerId();
+  el.innerHTML = `<p class="lib-hint">Os pontos novos entram na camada marcada como <b>ativa</b>. Cada camada pode ser exportada em KMZ ou em tabela.</p>
+    <ul class="layers">${S.layers.map(l => {
+      const n = S.points.filter(p => p.layer === l.id).length;
+      const nt = S.tracks.filter(t => t.layer === l.id).length;
+      return `<li>
+        <button class="eye ${l.visible ? 'on' : ''}" data-eye="${l.id}" aria-label="Mostrar ou ocultar">${l.visible ? '👁' : '◌'}</button>
+        <div class="li-main" data-lmore="${l.id}"><b>${esc(l.name)}</b>${l.id === active ? ' <span class="pill">ativa</span>' : ''}<small>${n} ponto${n === 1 ? '' : 's'}${nt ? ` · ${nt} caminhamento${nt === 1 ? '' : 's'}` : ''}</small></div>
+        <button class="icon" data-lmore="${l.id}" aria-label="Opções">⋯</button></li>`;
+    }).join('')}</ul>
+    <button class="btn" id="layer-new">＋ Nova camada</button>`;
+  $('#layer-new').onclick = newLayer;
+  el.querySelectorAll('[data-eye]').forEach(b => (b.onclick = async () => {
+    const l = S.layers.find(x => x.id === b.dataset.eye);
+    l.visible = !l.visible;
+    await saveLayers(); renderPoints(); renderTracks(); renderLayersTab();
+  }));
+  el.querySelectorAll('[data-lmore]').forEach(b => (b.onclick = () => layerActions(S.layers.find(x => x.id === b.dataset.lmore))));
+}
+
+async function newLayer() {
+  const name = prompt('Nome da nova camada', `Campo ${new Date().toLocaleDateString('pt-BR')}`);
+  if (!name) return;
+  const l = { id: uid(), name: name.trim(), visible: true };
+  S.layers.push(l);
+  S.settings.activeLayer = l.id;
+  await saveLayers(); await saveSettings();
+  showLibrary('layers');
+  toast(`Camada "${l.name}" criada e ativa`);
+}
+
+function layerActions(l) {
+  const pts = () => S.points.filter(p => p.layer === l.id);
+  const trs = () => S.tracks.filter(t => t.layer === l.id);
+  const fname = l.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '_');
+  openSheet(`
+    <div class="sheet-head"><h2>${esc(l.name)}</h2><button class="x" data-close>✕</button></div>
+    <ul class="menu">
+      <li><button data-a="active">✅ Usar para os novos pontos</button></li>
+      <li><button data-a="kmz">📤 Exportar camada (KMZ)</button></li>
+      <li><button data-a="kml">📤 Exportar camada (KML)</button></li>
+      <li><button data-a="gpx">📤 Exportar camada (GPX)</button></li>
+      <li><button data-a="xlsx">📊 Tabela da camada (Excel)</button></li>
+      <li><button data-a="rename">✎ Renomear</button></li>
+      ${S.layers.length > 1 ? '<li><button data-a="del" class="danger-text">🗑 Excluir camada</button></li>' : ''}
+    </ul>`);
+  const act = {
+    active: async () => { S.settings.activeLayer = l.id; await saveSettings(); showLibrary('layers'); toast(`Novos pontos vão para "${l.name}"`); },
+    kmz: () => shareOrDownload(toKMZ(pts(), TYPES, trs()), `${fname}.kmz`),
+    gpx: () => shareOrDownload(new Blob([toGPX(pts(), trs())], { type: 'application/gpx+xml' }), `${fname}.gpx`),
+    kml: () => shareOrDownload(new Blob([toKML(pts(), TYPES, trs())], { type: 'application/vnd.google-earth.kml+xml' }), `${fname}.kml`),
+    xlsx: () => shareOrDownload(toXLSX(pts(), TYPES), `${fname}-tabela.xlsx`),
+    rename: async () => { const n = prompt('Novo nome da camada', l.name); if (!n) return; l.name = n.trim(); await saveLayers(); showLibrary('layers'); },
+    del: async () => {
+      const n = pts().length;
+      if (trs().some(t => t.id === S.rec?.id)) return toast('Pare o caminhamento antes de excluir esta camada');
+      if (!confirm(n || trs().length ? `Excluir a camada "${l.name}" com ${n} pontos e ${trs().length} caminhamentos? Faça um backup antes, se precisar.` : `Excluir a camada "${l.name}"?`)) return;
+      for (const p of pts()) await db.del('points', p.id);
+      for (const t of trs()) await db.del('tracks', t.id);
+      S.tracks = S.tracks.filter(t => t.layer !== l.id);
+      S.points = S.points.filter(p => p.layer !== l.id);
+      S.layers = S.layers.filter(x => x.id !== l.id);
+      await saveLayers(); renderPoints(); showLibrary('layers');
+    },
+  };
+  $('#sheet').querySelectorAll('[data-a]').forEach(b => (b.onclick = () => act[b.dataset.a]()));
+}
+
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.4.0';
 
 async function init() {
   $('#btn-menu').onclick = showMenu;
-  $('#map-title').onclick = showMaps;
+  $('#btn-back').onclick = () => showLibrary();
+  $('#map-title').onclick = () => showLibrary();
+  $('#lib-menu').onclick = showMenu;
+  $('#lib-add').onclick = () => (S.libTab === 'layers' ? newLayer() : $('#lib-file').click());
+  $('#lib-file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importMapFile(f); };
+  document.querySelectorAll('#library .seg button').forEach(b => (b.onclick = () => showLibrary(b.dataset.tab)));
   $('#btn-follow').onclick = () => setFollow(!S.follow);
   $('#btn-compass').onclick = toggleCompass;
   $('#btn-add').onclick = addPointAtGps;
+  $('#btn-rec').onclick = () => (S.rec ? stopRecording() : startRecording());
   $('#btn-points').onclick = showPoints;
-  $('#empty-import').onclick = showMaps;
 
   const saved = await db.get('settings', 'main');
   if (saved) S.settings = { ...DEFAULT_SETTINGS, ...saved };
   S.maps = await db.getAll('maps');
   S.points = await db.getAll('points');
-  const last = S.maps.find(m => m.id === S.settings.lastMapId) || S.maps[0] || null;
-  await openMap(last);
+  S.layers = (await db.get('settings', 'layers')) || [{ id: 'default', name: 'Pontos de campo', visible: true }];
+  for (const p of S.points) if (!p.layer || !S.layers.some(l => l.id === p.layer)) p.layer = S.layers[0].id;
+  S.tracks = await db.getAll('tracks');
+  if (S.settings.recordingId) {
+    S.rec = S.tracks.find(t => t.id === S.settings.recordingId) || null;
+    if (S.rec) { trackStats(S.rec); const a = S.rec.pts.filter(p => p[2] != null).pop(); S.rec._ref = a ? a[2] : null; startRecording(true); toast('Continuando o caminhamento que estava sendo gravado'); }
+  }
+  showLibrary('maps');
   startGps();
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
@@ -709,4 +1135,4 @@ async function init() {
 init().catch(e => { console.error(e); alert('Erro ao iniciar: ' + e.message); });
 
 // Exposto para testes automatizados.
-window.__appmap = { S, importMapFile, openMap, onPosition, lmap };
+window.__appmap = { S, importMapFile, openMap, onPosition, lmap, showLibrary };

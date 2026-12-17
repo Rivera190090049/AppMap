@@ -79,3 +79,50 @@ input[hidden], #busy[hidden], #toast[hidden], #sheet[hidden], #backdrop[hidden],
 .gps-core { position: absolute; left: 21px; top: 21px; width: 18px; height: 18px; border-radius: 50%; background: #1e88e5; border: 3px solid #fff; box-shadow: 0 0 6px rgba(0,0,0,.5); }
 .gps-cone { position: absolute; inset: 0; background: conic-gradient(from -25deg, rgba(30,136,229,.55) 0deg 50deg, transparent 50deg); border-radius: 50%; -webkit-mask: radial-gradient(circle, #000 0 70%, transparent 71%); mask: radial-gradient(circle, #000 0 70%, transparent 71%); }
 .leaflet-container { background: #dfe3e6; }
+
+/* Biblioteca */
+#library { position: fixed; inset: 0; z-index: 1500; background: #0f171e; display: flex; flex-direction: column; padding-top: var(--st); }
+#library[hidden] { display: none; }
+.lib-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; }
+.lib-head h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: .3px; }
+.lib-btn { width: 44px; height: 44px; border: 0; background: none; color: #64b5f6; font-size: 24px; }
+.lib-btn.plus { font-size: 30px; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; margin: 4px 14px 10px; background: #1b2631; border-radius: 12px; padding: 3px; }
+.seg button { border: 0; background: none; padding: 9px; border-radius: 10px; font-weight: 600; color: var(--muted); }
+.seg button.on { background: #1e88e5; color: #fff; }
+#lib-content { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 4px 14px calc(var(--sb) + 20px); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+.card { background: #1b2631; border-radius: 14px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+.thumb { position: relative; height: 140px; background: #22313f center/cover no-repeat; display: grid; place-items: center; color: #4a5d6e; }
+.badge { position: absolute; left: 8px; top: 8px; background: rgba(46,125,50,.92); color: #fff; font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 10px; }
+.card-body { display: flex; align-items: center; padding: 10px 6px 10px 12px; }
+.card-text { flex: 1; min-width: 0; }
+.card-text b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card-text small { color: var(--muted); }
+.lib-empty { text-align: center; color: var(--muted); padding: 60px 20px; }
+.lib-empty svg { color: #4a5d6e; }
+.lib-empty h2 { color: var(--fg); margin: 12px 0 6px; }
+.lib-empty .btn { max-width: 260px; margin: 18px auto; }
+.lib-hint { font-size: 13px; color: var(--muted); }
+.layers { list-style: none; padding: 0; margin: 8px 0; }
+.layers li { display: flex; align-items: center; gap: 8px; background: #1b2631; border-radius: 12px; padding: 10px; margin-bottom: 8px; }
+.eye { width: 40px; height: 40px; border-radius: 50%; border: 1px solid #34495e; background: none; font-size: 18px; }
+.eye.on { border-color: #1e88e5; }
+.pill { background: #1e88e5; color: #fff; border-radius: 8px; font-size: 11px; padding: 1px 7px; vertical-align: middle; }
+.danger-text { color: #ff8a80 !important; }
+
+/* Caminhamento */
+.rec-btn span { width: 18px; height: 18px; border-radius: 50%; background: #ff1744; display: block; }
+.rec-btn.on span { border-radius: 3px; width: 16px; height: 16px; }
+.rec-btn.on { background: #b71c1c; animation: pulse 1.6s infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 8px rgba(255,23,68,.25); } }
+#info .rec { color: #ff8a80; font-weight: 700; margin-bottom: 3px; }
+#info .rec button { margin-left: 6px; background: #ff1744; color: #fff; border: 0; border-radius: 10px; padding: 2px 10px; font-size: 12px; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 6px 0; }
+.stats div { background: #22313f; border-radius: 10px; padding: 8px; text-align: center; }
+.stats b { display: block; font-size: 16px; }
+.stats small { color: var(--muted); font-size: 11px; }
+.profile { background: #0f171e; border-radius: 10px; }
+.profile .ax { fill: #9aa7b2; font-size: 10px; }
+.rec-pill { background: #ff1744; }
+#toast { top: auto; bottom: calc(var(--sb) + 120px); }
