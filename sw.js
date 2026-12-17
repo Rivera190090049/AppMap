@@ -1,5 +1,5 @@
 // Service worker: guarda o app inteiro para uso sem internet.
-const CACHE = 'appmap-4d7264297c';
+const CACHE = 'appmap-49e19def52';
 const FILES = ["./","./app.js","./icon-180.png","./icon-192.png","./icon-512.png","./leaflet.css","./manifest.webmanifest","./pdf.worker.min.mjs","./style.css","./index.html"];
 
 self.addEventListener('install', e => {

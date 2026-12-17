@@ -126,3 +126,13 @@ input[hidden], #busy[hidden], #toast[hidden], #sheet[hidden], #backdrop[hidden],
 .profile .ax { fill: #9aa7b2; font-size: 10px; }
 .rec-pill { background: #ff1744; }
 #toast { top: auto; bottom: calc(var(--sb) + 120px); }
+.type-row { display: grid; grid-template-columns: 30px 1fr 44px; grid-template-areas: "sym label color" ". shape shape" ". prefix del"; gap: 6px; align-items: center; background: #22313f; border-radius: 12px; padding: 8px; margin-bottom: 8px; }
+.type-row .sym { grid-area: sym; }
+.type-row [name=label] { grid-area: label; margin: 0; }
+.type-row [name=color] { grid-area: color; padding: 2px; height: 40px; margin: 0; }
+.type-row [name=shape] { grid-area: shape; margin: 0; }
+.type-row [name=prefix] { grid-area: prefix; margin: 0; }
+.type-row [data-del] { grid-area: del; }
+.add-row { display: flex; align-items: center; gap: 10px; }
+#quick { display: flex; flex-direction: column; gap: 8px; }
+.quick { width: 40px; height: 40px; border-radius: 50%; border: 2px solid #fff; color: #fff; font-size: 12px; font-weight: 800; box-shadow: 0 2px 6px rgba(0,0,0,.35); padding: 0; }

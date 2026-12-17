@@ -15,14 +15,23 @@ Magnetismo:
 Reação com HCl:
 Observações:`;
 
-const TYPES = {
-  afloramento: { label: 'Afloramento', color: '#e53935', shape: 'circle' },
-  amostra: { label: 'Amostra', color: '#1e88e5', shape: 'square' },
-  contato: { label: 'Contato', color: '#43a047', shape: 'triangle' },
-  estrutura: { label: 'Estrutura', color: '#fb8c00', shape: 'diamond' },
-  foto: { label: 'Foto', color: '#8e24aa', shape: 'circle' },
-  outro: { label: 'Outro', color: '#616161', shape: 'star' },
-};
+// Tipos de marcador predefinidos (editáveis em Configurações › Tipos de marcador).
+// "prefix" entra antes do número no modo dia.ponto: ex. PC2.1 para ponto de controle.
+const DEFAULT_TYPES = [
+  { id: 'afloramento', label: 'Ponto', color: '#e53935', shape: 'circle', prefix: '' },
+  { id: 'controle', label: 'Ponto de controle', color: '#1e88e5', shape: 'square', prefix: 'PC' },
+  { id: 'descanso', label: 'Ponto de descanso', color: '#9e9e9e', shape: 'circle', prefix: 'PD' },
+  { id: 'amostra', label: 'Amostra', color: '#8e24aa', shape: 'triangle', prefix: 'AM' },
+  { id: 'contato', label: 'Contato', color: '#43a047', shape: 'triangle', prefix: 'CT' },
+  { id: 'estrutura', label: 'Estrutura', color: '#fb8c00', shape: 'diamond', prefix: 'ES' },
+  { id: 'outro', label: 'Outro', color: '#616161', shape: 'star', prefix: 'OU' },
+];
+const SHAPES = { circle: 'Círculo', square: 'Quadrado', triangle: 'Triângulo', diamond: 'Losango', star: 'Estrela' };
+const TYPES = {};
+function rebuildTypes() {
+  for (const k of Object.keys(TYPES)) delete TYPES[k];
+  for (const t of S.settings.types || DEFAULT_TYPES) TYPES[t.id] = { label: t.label, color: t.color, shape: t.shape, prefix: t.prefix || '' };
+}
 
 const OUTCROP_TYPES = ['Lajedo', 'Corte de estrada', 'Blocos rolados', 'Matacões', 'Leito de drenagem', 'Encosta / escarpa', 'Frente de lavra / cava', 'Saprolito', 'Solo'];
 
@@ -133,7 +142,7 @@ lmap.on('zoomend', updateScale);
 // ------------------------------------------------------------------ Pontos
 
 function markerSvg(type, size = 22) {
-  const t = TYPES[type] || TYPES.outro;
+  const t = TYPES[type] || { label: type, color: '#9e9e9e', shape: 'circle' };
   const s = size, h = s / 2;
   const stroke = 'stroke="#fff" stroke-width="2"';
   let shape;
@@ -187,14 +196,15 @@ function mappingDay(date = new Date()) {
 // Numeração "dia.ponto", contada separadamente para cada tipo (cor) de marcador.
 function autoName(type) {
   const day = mappingDay();
-  const re = new RegExp(`^${day}\\.(\\d+)$`);
+  const prefix = TYPES[type]?.prefix || '';
+  const re = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${day}\\.(\\d+)$`, 'i');
   let max = 0;
   for (const p of S.points) {
     if (p.type !== type) continue;
     const m = String(p.name).trim().match(re);
     if (m) max = Math.max(max, Number(m[1]));
   }
-  return `${day}.${max + 1}`;
+  return `${prefix}${day}.${max + 1}`;
 }
 
 function nextName(type) {
@@ -223,10 +233,22 @@ function newPoint(lon, lat, extra = {}) {
   };
 }
 
-function addPointAtGps() {
+function addPointAtGps(type) {
   if (!S.gps) return toast('Aguardando o sinal do GPS…');
   const g = S.gps;
+  if (type && TYPES[type]) { S.settings.defaultType = type; }
   editPoint(newPoint(g.lon, g.lat, { alt: g.alt, acc: g.acc, source: 'gps' }), true);
+}
+
+// Atalhos na tela do mapa: os dois primeiros tipos (por padrão, vermelho = ponto e azul = controle).
+function renderQuick() {
+  const q = $('#quick');
+  const ids = Object.keys(TYPES).filter(k => k !== '__preview').slice(0, 2);
+  q.innerHTML = ids.map(id => {
+    const t = TYPES[id];
+    return `<button class="quick" data-type="${id}" style="background:${t.color}" aria-label="Marcar ${esc(t.label)} aqui">${esc(t.prefix || 'P')}</button>`;
+  }).join('');
+  q.querySelectorAll('[data-type]').forEach(b => (b.onclick = () => addPointAtGps(b.dataset.type)));
 }
 
 lmap.on('contextmenu', e => {
@@ -595,6 +617,7 @@ function showSettings() {
   openSheet(`
     <div class="sheet-head"><h2>Configurações</h2><button class="x" data-close>✕</button></div>
     <form id="sform">
+      <button type="button" class="btn" id="edit-types">🎨 Tipos de marcador (cores, nomes e prefixos)</button>
       <label>Modelo de descrição da amostra<textarea name="template" rows="10">${esc(s.template)}</textarea></label>
       <button type="button" class="btn small" id="tpl-reset">Voltar ao modelo padrão</button>
       <label>Nome automático dos pontos<select name="naming">
@@ -619,6 +642,7 @@ function showSettings() {
     </form>`);
   const f = $('#sform');
   f.startDate.onchange = () => { const old = s.startDate; s.startDate = f.startDate.value; $('#day-now').textContent = mappingDay(); s.startDate = old; };
+  $('#edit-types').onclick = showTypes;
   $('#tpl-reset').onclick = () => { f.template.value = DEFAULT_TEMPLATE; };
   f.onsubmit = async e => {
     e.preventDefault();
@@ -631,6 +655,61 @@ function showSettings() {
     closeSheet();
     toast('Configurações salvas');
   };
+}
+
+function showTypes() {
+  const list = (S.settings.types || DEFAULT_TYPES).map(t => ({ ...t }));
+  const count = id => S.points.filter(p => p.type === id).length;
+  const draw = () => {
+    openSheet(`
+      <div class="sheet-head"><h2>Tipos de marcador</h2><button class="x" data-close>✕</button></div>
+      <p class="hint">Cada tipo tem cor, símbolo e contagem própria. No modo dia.ponto, o prefixo entra antes do número (PC2.1 = 1º ponto de controle do dia 2). Deixe o prefixo vazio para usar só o número.</p>
+      <div id="types">${list.map((t, i) => `
+        <div class="type-row" data-i="${i}">
+          <span class="sym">${markerSvg2(t, 26)}</span>
+          <input name="label" value="${esc(t.label)}" placeholder="Nome">
+          <input name="color" type="color" value="${t.color}">
+          <select name="shape">${Object.entries(SHAPES).map(([k, v]) => `<option value="${k}" ${k === t.shape ? 'selected' : ''}>${v}</option>`).join('')}</select>
+          <input name="prefix" value="${esc(t.prefix || '')}" placeholder="Prefixo" maxlength="6">
+          <button class="icon" data-del="${i}" aria-label="Excluir">🗑</button>
+        </div>`).join('')}</div>
+      <button class="btn" id="type-add">＋ Novo tipo</button>
+      <div class="actions"><button class="btn" id="type-reset">Restaurar padrão</button><button class="btn primary" id="type-save">Salvar</button></div>`);
+    const read = () => document.querySelectorAll('.type-row').forEach(r => {
+      const t = list[r.dataset.i];
+      t.label = r.querySelector('[name=label]').value.trim() || t.label;
+      t.color = r.querySelector('[name=color]').value;
+      t.shape = r.querySelector('[name=shape]').value;
+      t.prefix = r.querySelector('[name=prefix]').value.trim();
+    });
+    document.querySelectorAll('.type-row').forEach(r => r.oninput = () => { read(); r.querySelector('.sym').innerHTML = markerSvg2(list[r.dataset.i], 26); });
+    document.querySelectorAll('[data-del]').forEach(b => (b.onclick = () => {
+      read();
+      const t = list[b.dataset.del], n = count(t.id);
+      if (list.length === 1) return toast('Mantenha pelo menos um tipo');
+      if (n && !confirm(`${n} ponto(s) usam "${t.label}". Eles continuam salvos, mas aparecem em cinza até você trocar o tipo. Excluir mesmo?`)) return;
+      list.splice(b.dataset.del, 1); draw();
+    }));
+    $('#type-add').onclick = () => { read(); list.push({ id: uid(), label: 'Novo tipo', color: '#00897b', shape: 'circle', prefix: '' }); draw(); };
+    $('#type-reset').onclick = () => { list.splice(0, list.length, ...DEFAULT_TYPES.map(t => ({ ...t }))); draw(); };
+    $('#type-save').onclick = async () => {
+      read();
+      S.settings.types = list;
+      if (!list.some(t => t.id === S.settings.defaultType)) S.settings.defaultType = list[0].id;
+      await saveSettings();
+      rebuildTypes(); renderQuick(); renderPoints(); closeSheet(); toast('Tipos de marcador salvos');
+    };
+  };
+  draw();
+}
+
+function markerSvg2(t, size) {
+  // Pré-visualização de um tipo ainda não salvo.
+  const saved = TYPES.__preview;
+  TYPES.__preview = t;
+  const svg = markerSvg('__preview', size);
+  if (saved) TYPES.__preview = saved; else delete TYPES.__preview;
+  return svg;
 }
 
 // ------------------------------------------------------------------ Menu, folhas, avisos
@@ -1097,7 +1176,7 @@ function layerActions(l) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.4.0';
+const APP_VERSION = '0.5.1';
 
 async function init() {
   $('#btn-menu').onclick = showMenu;
@@ -1109,12 +1188,14 @@ async function init() {
   document.querySelectorAll('#library .seg button').forEach(b => (b.onclick = () => showLibrary(b.dataset.tab)));
   $('#btn-follow').onclick = () => setFollow(!S.follow);
   $('#btn-compass').onclick = toggleCompass;
-  $('#btn-add').onclick = addPointAtGps;
+  $('#btn-add').onclick = () => addPointAtGps();
   $('#btn-rec').onclick = () => (S.rec ? stopRecording() : startRecording());
   $('#btn-points').onclick = showPoints;
 
   const saved = await db.get('settings', 'main');
   if (saved) S.settings = { ...DEFAULT_SETTINGS, ...saved };
+  rebuildTypes();
+  renderQuick();
   S.maps = await db.getAll('maps');
   S.points = await db.getAll('points');
   S.layers = (await db.get('settings', 'layers')) || [{ id: 'default', name: 'Pontos de campo', visible: true }];
