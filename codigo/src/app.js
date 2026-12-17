@@ -1117,7 +1117,7 @@ function openSheet(html) {
   sh.querySelectorAll('[data-close]').forEach(b => (b.onclick = closeSheet));
   sh.scrollTop = 0;
 }
-function closeSheet() { $('#sheet').hidden = true; $('#backdrop').hidden = true; $('#sheet').innerHTML = ''; }
+function closeSheet() { $('#sheet').hidden = true; $('#backdrop').hidden = true; $('#sheet').innerHTML = ''; if (S.pendingReload) location.reload(); }
 $('#backdrop').onclick = closeSheet;
 
 let toastTimer;
@@ -1696,7 +1696,7 @@ function layerActions(l) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.12.1';
+const APP_VERSION = '0.12.2';
 
 // Altura real da tela. No iOS 26, o app aberto pela Tela de Início recebe uma janela mais curta
 // que a tela (falta a altura da barra de status) e corta o que é "fixed" no fim dessa janela.
@@ -1761,7 +1761,24 @@ async function init() {
   startGps();
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('./sw.js').catch(e => console.warn('SW', e));
+    // Atualização: procura versão nova ao abrir e ao voltar para o app; quando a nova
+    // versão assume, recarrega (ou espera fechar o formulário aberto).
+    const hadCtrl = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    const reloadNow = () => { if (!reloading) { reloading = true; location.reload(); } };
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadCtrl) return;
+      if ($('#sheet').hidden) reloadNow();
+      else { toast('Nova versão instalada — será aplicada ao fechar este formulário'); S.pendingReload = true; }
+    });
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => {
+      const check = () => reg.update().catch(() => {});
+      check();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return;
+        if (S.pendingReload && $('#sheet').hidden) reloadNow(); else check();
+      });
+    }).catch(e => console.warn('SW', e));
   }
 }
 
