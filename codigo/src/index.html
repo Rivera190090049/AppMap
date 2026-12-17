@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="App Map">
+<meta name="theme-color" content="#1b2631">
+<title>App Map</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map"></div>
+
+<header id="topbar">
+  <button id="btn-menu" class="round" aria-label="Menu">☰</button>
+  <button id="map-title">App Map</button>
+  <button id="btn-points" class="round" aria-label="Pontos">📍</button>
+</header>
+
+<div id="empty" hidden>
+  <p>Nenhum mapa aberto.</p>
+  <button id="empty-import" class="btn primary">Importar GeoPDF ou GeoTIFF</button>
+</div>
+
+<div id="side">
+  <button id="btn-compass" class="round" aria-label="Bússola">🧭</button>
+  <button id="btn-follow" class="round" aria-label="Seguir minha posição">◎</button>
+  <button id="btn-add" class="round add" aria-label="Marcar ponto aqui">＋</button>
+</div>
+
+<footer id="bottombar">
+  <div id="scale" hidden></div>
+  <div id="info"><span class="muted">Aguardando GPS…</span></div>
+</footer>
+
+<div id="backdrop" hidden></div>
+<div id="sheet" hidden></div>
+<div id="toast" hidden></div>
+<div id="busy" hidden><div class="spinner"></div><div id="busy-msg"></div></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

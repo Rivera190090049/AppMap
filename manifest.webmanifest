@@ -1,0 +1,17 @@
+{
+  "name": "App Map",
+  "short_name": "App Map",
+  "description": "Mapas georreferenciados offline, GPS e pontos de campo",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#1b2631",
+  "theme_color": "#1b2631",
+  "lang": "pt-BR",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
