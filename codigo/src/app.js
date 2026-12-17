@@ -1013,10 +1013,12 @@ function showLibrary(tab = S.libTab) {
 
 function fmtDate(iso) { return iso ? new Date(iso).toLocaleDateString('pt-BR') : ''; }
 
+const HERO = `<div class="hero"><img src="logo.jpg" alt=""><div><b>App Map</b><small>Mapeamento geológico de campo · funciona sem internet</small></div></div>`;
+
 function renderMapsTab() {
   const el = $('#lib-content');
   if (!S.maps.length) {
-    el.innerHTML = `<div class="lib-empty">${ICON_MAP}<h2>Nenhum mapa ainda</h2>
+    el.innerHTML = `${HERO}<div class="lib-empty">${ICON_MAP}<h2>Nenhum mapa ainda</h2>
       <p>Toque em ＋ para importar um GeoPDF ou GeoTIFF. Cada mapa fica guardado no iPhone e funciona sem internet.</p>
       <button class="btn primary" id="lib-empty-add">Importar mapa</button></div>`;
     $('#lib-empty-add').onclick = () => $('#lib-file').click();
@@ -1024,7 +1026,7 @@ function renderMapsTab() {
   }
   const here = new Set(S.maps.filter(containsGps).map(m => m.id));
   const list = [...S.maps].sort((a, b) => (here.has(b.id) - here.has(a.id)) || ((b.opened || b.created) > (a.opened || a.created) ? 1 : -1));
-  el.innerHTML = `<div class="cards">${list.map(m => {
+  el.innerHTML = `${HERO}<div class="cards">${list.map(m => {
     const url = thumbUrl(m);
     return `<article class="card" data-open="${m.id}">
       <div class="thumb" ${url ? `style="background-image:url(${url})"` : ''}>${url ? '' : ICON_MAP}
@@ -1176,7 +1178,7 @@ function layerActions(l) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.5.1';
+const APP_VERSION = '0.6.0';
 
 async function init() {
   $('#btn-menu').onclick = showMenu;
