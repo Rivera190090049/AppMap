@@ -1328,7 +1328,7 @@ function layerActions(l) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.8.0';
+const APP_VERSION = '0.8.1';
 
 async function init() {
   $('#btn-menu').onclick = showMenu;

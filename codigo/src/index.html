@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="App Map">
-<meta name="theme-color" content="#14213a">
+<meta name="theme-color" content="#0d1626">
 <title>App Map</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -16,6 +16,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="mapscreen">
 <div id="map"></div>
 
 <header id="topbar">
@@ -49,6 +50,7 @@
   <button id="coordpill">—</button>
   <button id="btn-layers" class="bar-btn" aria-label="Camadas"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12.5l9 5 9-5M3 16.5l9 5 9-5"/></svg></button>
 </footer>
+</div>
 
 <section id="library">
   <header class="lib-head">
@@ -72,8 +74,10 @@
   <input type="file" id="lib-file" accept=".pdf,.tif,.tiff,application/pdf,image/tiff" hidden>
 </section>
 
+<div id="sheetwrap">
 <div id="backdrop" hidden></div>
 <div id="sheet" hidden></div>
+</div>
 <div id="toast" hidden></div>
 <div id="busy" hidden><div class="spinner"></div><div id="busy-msg"></div></div>
 

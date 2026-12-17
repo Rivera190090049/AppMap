@@ -210,3 +210,12 @@ input[hidden], #busy[hidden], #toast[hidden], #sheet[hidden], #backdrop[hidden],
 #library ~ #toast, #toast { z-index: 3000; }
 #measurebar { top: calc(var(--st) + 128px); bottom: auto; left: 76px; right: 76px; flex-wrap: wrap; }
 #scale { border: 2px solid #fff; border-top: 0; color: #fff; font-weight: 700; }
+
+/* v0.8.1 — altura real da tela no iPhone (modo app): evita faixa vazia embaixo */
+html, body { background: #0d1626; }
+#mapscreen, #library, #sheetwrap { position: fixed; top: 0; left: 0; right: 0; bottom: auto; height: 100vh; height: 100dvh; }
+#mapscreen > * { position: absolute; }
+#mapscreen > #map { inset: 0; }
+#sheetwrap { z-index: 2000; pointer-events: none; }
+#sheetwrap > * { position: absolute; pointer-events: auto; }
+#sheetwrap > #backdrop { inset: 0; }
