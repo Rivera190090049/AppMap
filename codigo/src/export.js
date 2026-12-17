@@ -25,6 +25,7 @@ export function pointColumns(TYPES) {
     { key: 'mineralogia', label: 'Mineralogia', get: p => p.mineralogy },
     { key: 'desc_amostra', label: 'Descrição da amostra', get: p => p.sample },
     { key: 'observacoes', label: 'Observações', get: p => p.notes },
+    { key: 'fotos', label: 'Fotos (visada)', get: p => p._fotos || '' },
     { key: 'marcador', label: 'Marcador', get: p => TYPES[p.type]?.label || p.type },
     { key: 'latitude', label: 'Latitude', get: p => Number(p.lat.toFixed(7)) },
     { key: 'longitude', label: 'Longitude', get: p => Number(p.lon.toFixed(7)) },
@@ -80,8 +81,9 @@ export function toKML(points, TYPES, tracks = []) {
     const table = cols.map((c, i) => values[i] === '' ? '' :
       `<tr><td style="font-weight:bold;vertical-align:top;padding-right:8px">${xmlEsc(c.label)}</td><td>${xmlEsc(values[i]).replace(/\n/g, '<br>')}</td></tr>`).join('');
     const ext = cols.map((c, i) => `<Data name="${c.key}"><displayName>${xmlEsc(c.label)}</displayName><value>${xmlEsc(values[i])}</value></Data>`).join('');
+    const imgs = (p._photoFiles || []).map(f => `<div style="margin-top:6px"><img src="${f.file}" width="320"><br>${xmlEsc(f.label)}</div>`).join('');
     return `<Placemark><name>${xmlEsc(p.name)}</name><styleUrl>#${TYPES[p.type] ? p.type : 'outro'}</styleUrl>` +
-      `<description><![CDATA[<table>${table.replace(/]]>/g, ']] >')}</table>]]></description>` +
+      `<description><![CDATA[<table>${table.replace(/]]>/g, ']] >')}</table>${imgs}]]></description>` +
       `<ExtendedData>${ext}</ExtendedData>` +
       `<Point><coordinates>${p.lon},${p.lat}${p.alt != null ? ',' + p.alt : ''}</coordinates></Point></Placemark>`;
   }).join('\n');
@@ -172,6 +174,7 @@ export function toXLSX(points, TYPES) {
 
 // No iPhone, a folha de compartilhar permite salvar no Arquivos, mandar por e-mail, AirDrop etc.
 export async function shareOrDownload(blob, filename) {
+  blob = await blob;
   const file = new File([blob], filename, { type: blob.type });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
@@ -179,6 +182,17 @@ export async function shareOrDownload(blob, filename) {
       return true;
     } catch (e) {
       if (e.name === 'AbortError') return false;
+      if (e.name === 'NotAllowedError') {
+        // O iPhone exige um toque logo antes de compartilhar: oferece um botão.
+        return new Promise(res => {
+          const b = document.createElement('button');
+          b.className = 'share-again';
+          b.textContent = `Compartilhar ${filename}`;
+          b.onclick = async () => { b.remove(); try { await navigator.share({ files: [file], title: filename }); res(true); } catch { res(false); } };
+          document.body.appendChild(b);
+          setTimeout(() => { if (b.isConnected) { b.remove(); res(false); } }, 15000);
+        });
+      }
     }
   }
   const a = document.createElement('a');

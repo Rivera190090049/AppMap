@@ -1,8 +1,31 @@
 import L from 'leaflet';
 import { db, uid } from './db.js';
 import { loadMapFile, CrsNeeded } from './loaders.js';
-import { mapTransform, lonLatToUtm, distance, bearing, parseCrs } from './georef.js';
-import { toGeoJSON, toCSV, toKML, toKMZ, toXLSX, toGPX, shareOrDownload } from './export.js';
+import { mapTransform, lonLatToUtm, distance, bearing, parseCrs, fitAffine, applyAffine } from './georef.js';
+import * as EX from './export.js';
+const { toGPX, shareOrDownload } = EX;
+import { makeZip } from './zip.js';
+
+// Exportações com as fotos (nome do arquivo e visada) de cada ponto.
+const safeName = n => String(n).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '_');
+function withPhotos(points) {
+  return points.map(p => {
+    const phs = pointPhotos(p.id);
+    return { ...p, _fotos: phs.map((ph, i) => `F${i + 1} visada ${fmtAz(ph.azimuth)}`).join('; '),
+      _photoFiles: phs.map((ph, i) => ({ ph, file: `files/${safeName(p.name)}_F${i + 1}.jpg`, label: `F${i + 1} · visada ${fmtAz(ph.azimuth)}` })) };
+  });
+}
+const toGeoJSON = (pts, T) => EX.toGeoJSON(withPhotos(pts), T);
+const toCSV = (pts, T) => EX.toCSV(withPhotos(pts), T);
+const toXLSX = (pts, T) => EX.toXLSX(withPhotos(pts), T);
+const toKML = (pts, T, trs = []) => EX.toKML(withPhotos(pts), T, trs);
+async function toKMZ(pts, T, trs = []) {
+  const wp = withPhotos(pts);
+  const files = [{ name: 'doc.kml', data: EX.toKML(wp, T, trs) }];
+  for (const p of wp) for (const f of p._photoFiles) files.push({ name: f.file, data: new Uint8Array(await f.ph.blob.arrayBuffer()) });
+  return makeZip(files, 'application/vnd.google-earth.kmz');
+}
+const blobToDataUrl = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
 
 // ------------------------------------------------------------------ Estado
 
@@ -59,6 +82,7 @@ const S = {
   overlayUrl: null,
   points: [],
   layers: [],
+  photos: [],
   tracks: [],
   rec: null,
   libTab: 'maps',
@@ -161,7 +185,78 @@ function chooseImport() {
   $('#sheet').querySelector('[data-a=online]').onclick = newOnlineMap;
 }
 
-async function openMap(rec) {
+// ------------------------------------------------------------------ Mapas sobrepostos (ex.: geofísica)
+
+// Imagem posicionada por uma transformação afim (pixel da imagem -> unidades do mapa de fundo).
+const AffineImage = L.Layer.extend({
+  initialize(url, w, h, aff, opacity) { Object.assign(this, { url, w, h, aff, opacity }); },
+  onAdd(map) {
+    const img = (this._img = L.DomUtil.create('img', 'leaflet-image-layer leaflet-zoom-hide affine-img'));
+    img.src = this.url;
+    Object.assign(img.style, { position: 'absolute', left: '0', top: '0', width: this.w + 'px', height: this.h + 'px', transformOrigin: '0 0', opacity: this.opacity });
+    map.getPanes().overlayPane.appendChild(img);
+    map.on('zoomend viewreset', this._reset, this);
+    this._reset();
+  },
+  onRemove(map) { this._img.remove(); map.off('zoomend viewreset', this._reset, this); },
+  setOpacity(o) { this.opacity = o; if (this._img) this._img.style.opacity = o; },
+  _reset() {
+    const m = this._map;
+    const P = (x, y) => m.latLngToLayerPoint(pix2ll(...applyAffine(this.aff, x, y)));
+    const tl = P(0, 0), tr = P(this.w, 0), bl = P(0, this.h);
+    this._img.style.transform = `matrix(${(tr.x - tl.x) / this.w},${(tr.y - tl.y) / this.w},${(bl.x - tl.x) / this.h},${(bl.y - tl.y) / this.h},${tl.x},${tl.y})`;
+  },
+});
+
+const overlayLayers = new Map(); // mapId -> { layer, url }
+function overlayState(id) {
+  S.settings.overlays = S.settings.overlays || {};
+  return (S.settings.overlays[id] = S.settings.overlays[id] || { on: false, opacity: 0.6 });
+}
+function overlayCandidates() { return S.maps.filter(m => !m.online && m.blob && m.id !== S.current?.id); }
+
+function renderOverlays() {
+  for (const { layer, url } of overlayLayers.values()) { lmap.removeLayer(layer); URL.revokeObjectURL(url); }
+  overlayLayers.clear();
+  if (!S.tf || !S.current) return;
+  for (const m of overlayCandidates()) {
+    const st = overlayState(m.id);
+    if (!st.on) continue;
+    // Ajusta uma afim por mínimos quadrados numa grade 5x5 (corrige diferenças de projeção).
+    const otf = mapTransform(m);
+    const src = [], dst = [];
+    for (let i = 0; i <= 4; i++) for (let j = 0; j <= 4; j++) {
+      const x = m.w * i / 4, y = m.h * j / 4;
+      const [lon, lat] = otf.toLonLat(x, y);
+      src.push([x, y]); dst.push(S.tf.toPix(lon, lat));
+    }
+    let aff;
+    try { aff = fitAffine(src, dst); } catch { continue; }
+    const url = URL.createObjectURL(m.blob);
+    const layer = new AffineImage(url, m.w, m.h, aff, st.opacity).addTo(lmap);
+    overlayLayers.set(m.id, { layer, url });
+  }
+}
+
+async function openMap(rec, opts = {}) {
+  let prev = null;
+  if (opts.keepView && S.tf && S.current) {
+    const c = centerLonLat();
+    prev = { c, mpsp: S.tf.mPerPx / 2 ** lmap.getZoom() };
+  }
+  await openBase(rec);
+  if (prev && rec && S.tf) {
+    const [px, py] = S.tf.toPix(prev.c[0], prev.c[1]);
+    if (rec.online || insideMap(px, py)) {
+      const mpp = rec.online ? 156543.03392 * Math.cos(prev.c[1] * Math.PI / 180) : S.tf.mPerPx;
+      lmap.setView(pix2ll(px, py), Math.log2(mpp / prev.mpsp), { animate: false });
+    }
+  }
+  renderOverlays();
+  updateCoordPill(); updateScale();
+}
+
+async function openBase(rec) {
   onlineLayers.forEach(l => lmap.removeLayer(l)); onlineLayers = [];
   lmap.removeControl(attribution);
   if (rec?.online) {
@@ -368,6 +463,111 @@ function fmtCoords(lon, lat) {
   return `${lat.toFixed(6)}, ${lon.toFixed(6)}<br>UTM ${u.zone}${u.south ? 'S' : 'N'} · ${Math.round(u.e)} E · ${Math.round(u.n)} N`;
 }
 
+// ------------------------------------------------------------------ Fotos com visada
+
+async function resizeImage(file, max, q = 0.85) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close?.();
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', q));
+  c.width = c.height = 1;
+  return blob;
+}
+
+const photoUrls = new Map();
+function photoUrl(ph, full) {
+  const key = ph.id + (full ? 'f' : 't');
+  if (!photoUrls.has(key)) photoUrls.set(key, URL.createObjectURL(full ? ph.blob : ph.thumb));
+  return photoUrls.get(key);
+}
+const pointPhotos = id => S.photos.filter(ph => ph.pointId === id).sort((a, b) => (a.created < b.created ? -1 : 1));
+const fmtAz = a => (a == null ? 'sem visada' : `${String(Math.round(a) % 360).padStart(3, '0')}°`);
+
+async function addPhoto(p, file, azimuth, source) {
+  const ph = {
+    id: uid(), pointId: p.id, created: new Date().toISOString(), azimuth: azimuth == null ? null : Math.round(azimuth) % 360,
+    source, lon: S.gps?.lon ?? p.lon, lat: S.gps?.lat ?? p.lat,
+    blob: await resizeImage(file, 2000), thumb: await resizeImage(file, 320, 0.75),
+  };
+  await db.put('photos', ph);
+  S.photos.push(ph);
+  return ph;
+}
+
+function photosHtml(p) {
+  const list = pointPhotos(p.id);
+  return list.map((ph, i) => `<button type="button" class="ph" data-ph="${ph.id}" style="background-image:url(${photoUrl(ph)})">
+    <span>F${i + 1} · ${fmtAz(ph.azimuth)}</span></button>`).join('') || '<p class="hint">Nenhuma foto ainda.</p>';
+}
+
+function bindPhotoSection(p) {
+  const refresh = () => { $('#ph-list').innerHTML = photosHtml(p); bindThumbs(); };
+  const bindThumbs = () => $('#ph-list').querySelectorAll('[data-ph]').forEach(b => (b.onclick = () => showPhoto(S.photos.find(x => x.id === b.dataset.ph), p, refresh)));
+  bindThumbs();
+  // Visada ao vivo: o azimute é gravado no instante em que você toca em "Tirar foto".
+  const live = () => {
+    const el = $('#ph-live');
+    if (!el) return clearInterval(timer);
+    el.innerHTML = S.heading != null ? `Visada agora: <b>${fmtAz(S.heading)}</b>` : 'Bússola desligada: ligue para gravar a visada';
+    $('#ph-compass').hidden = S.heading != null;
+  };
+  const timer = setInterval(live, 250);
+  live();
+  $('#ph-compass').onclick = () => { if (!$('#btn-compass').classList.contains('on')) toggleCompass(); };
+  let pending = null;
+  $('#ph-cam').onclick = () => { pending = { az: S.heading, src: 'camera' }; $('#ph-in-cam').click(); };
+  $('#ph-gal').onclick = () => { pending = { az: null, src: 'galeria' }; $('#ph-in-gal').click(); };
+  const onFiles = async e => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (!files.length) return;
+    showBusy('Salvando foto…');
+    try {
+      for (const f of files) {
+        let az = pending?.az ?? null;
+        if (pending?.src === 'galeria') {
+          const t = prompt(`Visada da foto ${f.name} (azimute em graus, 0–360). Deixe vazio se não souber.`, '');
+          az = t && !isNaN(parseFloat(t)) ? parseFloat(t) : null;
+        }
+        await addPhoto(p, f, az, pending?.src || 'camera');
+      }
+    } catch (err) { alert('Não foi possível salvar a foto: ' + err.message); }
+    hideBusy();
+    refresh();
+  };
+  $('#ph-in-cam').onchange = onFiles;
+  $('#ph-in-gal').onchange = onFiles;
+}
+
+function showPhoto(ph, p, onChange) {
+  const ov = document.createElement('div');
+  ov.className = 'ph-view';
+  ov.innerHTML = `<img src="${photoUrl(ph, true)}" alt="">
+    <div class="ph-bar">
+      <label>Visada (°)<input type="number" min="0" max="359" step="1" value="${ph.azimuth ?? ''}" id="ph-az"></label>
+      <button class="btn small" id="ph-save">Salvar</button>
+      <button class="btn small danger" id="ph-del">Excluir</button>
+      <button class="btn small" id="ph-close">Fechar</button>
+    </div>`;
+  document.body.appendChild(ov);
+  const close = () => ov.remove();
+  ov.querySelector('#ph-close').onclick = close;
+  ov.querySelector('#ph-save').onclick = async () => {
+    const v = ov.querySelector('#ph-az').value;
+    ph.azimuth = v === '' ? null : ((Math.round(parseFloat(v)) % 360) + 360) % 360;
+    await db.put('photos', ph); close(); onChange();
+  };
+  ov.querySelector('#ph-del').onclick = async () => {
+    if (!confirm('Excluir esta foto?')) return;
+    await db.del('photos', ph.id);
+    S.photos = S.photos.filter(x => x.id !== ph.id);
+    close(); onChange();
+  };
+}
+
 function editPoint(p, isNew = false) {
   const typeOpts = Object.entries(TYPES).map(([k, t]) => `<option value="${k}" ${k === p.type ? 'selected' : ''}>${t.label}</option>`).join('');
   openSheet(`
@@ -395,6 +595,16 @@ function editPoint(p, isNew = false) {
         <textarea name="sample" rows="6">${esc(p.sample)}</textarea></label>
       <button type="button" class="btn small" id="use-template">Inserir modelo de descrição</button>
       <label>Observações<textarea name="notes" rows="3">${esc(p.notes)}</textarea></label>
+      <h3>Fotos</h3>
+      <div class="ph-live"><span id="ph-live"></span> <button type="button" class="btn small inline" id="ph-compass">Ligar bússola</button></div>
+      <div class="row2">
+        <button type="button" class="btn" id="ph-cam">📷 Tirar foto</button>
+        <button type="button" class="btn" id="ph-gal">🖼️ Da galeria</button>
+      </div>
+      <p class="hint">Aponte o celular para o que vai fotografar e toque em "Tirar foto": a visada é gravada nesse momento. Fotos da galeria pedem a visada digitada.</p>
+      <input type="file" id="ph-in-cam" accept="image/*" capture="environment" hidden>
+      <input type="file" id="ph-in-gal" accept="image/*" multiple hidden>
+      <div id="ph-list" class="ph-list">${photosHtml(p)}</div>
       <div class="actions">
         ${isNew ? '' : '<button type="button" class="btn danger" id="del">Excluir</button>'}
         ${isNew ? '' : '<button type="button" class="btn" id="goto">Navegar até</button>'}
@@ -414,6 +624,7 @@ function editPoint(p, isNew = false) {
     Object.assign(p, { lon: S.gps.lon, lat: S.gps.lat, alt: S.gps.alt, acc: S.gps.acc, source: 'gps' });
     $('#pcoords').innerHTML = `${fmtCoords(p.lon, p.lat)}<br>Precisão ±${Math.round(p.acc)} m${p.alt != null ? ` · Alt. ${Math.round(p.alt)} m` : ''}`;
   };
+  bindPhotoSection(p);
   $('#use-template').onclick = () => {
     const ta = f.sample;
     ta.value = ta.value.trim() ? `${ta.value.trimEnd()}\n\n${S.settings.template}` : S.settings.template;
@@ -423,6 +634,8 @@ function editPoint(p, isNew = false) {
     $('#del').onclick = async () => {
       if (!confirm(`Excluir o ponto ${p.name}?`)) return;
       await db.del('points', p.id);
+      for (const ph of pointPhotos(p.id)) await db.del('photos', ph.id);
+      S.photos = S.photos.filter(ph => ph.pointId !== p.id);
       S.points = S.points.filter(x => x.id !== p.id);
       if (S.target?.id === p.id) setTarget(null);
       renderPoints();
@@ -684,7 +897,11 @@ function showExport() {
   $('#ex-gpx').onclick = () => shareOrDownload(new Blob([toGPX(S.points, S.tracks)], { type: 'application/gpx+xml' }), `appmap-${stamp}.gpx`);
   $('#ex-csv').onclick = () => shareOrDownload(new Blob(['\ufeff' + toCSV(S.points, TYPES)], { type: 'text/csv' }), `pontos-${stamp}.csv`);
   $('#ex-backup').onclick = async () => {
-    const data = { app: 'App Map', version: 1, exported: new Date().toISOString(), settings: S.settings, layers: S.layers, points: S.points, tracks: S.tracks.map(({ _ref, ...t }) => t) };
+    showBusy('Preparando backup…');
+    const photos = [];
+    for (const { blob, thumb, ...ph } of S.photos) photos.push({ ...ph, data: await blobToDataUrl(blob) });
+    hideBusy();
+    const data = { app: 'App Map', version: 2, exported: new Date().toISOString(), settings: S.settings, layers: S.layers, points: S.points, tracks: S.tracks.map(({ _ref, ...t }) => t), photos };
     const ok = await shareOrDownload(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }), `backup-appmap-${stamp}.json`);
     if (ok) { S.settings.lastBackup = new Date().toISOString(); saveSettings(); showExport(); }
   };
@@ -697,6 +914,13 @@ function showExport() {
       for (const l of data.layers || []) if (!S.layers.some(x => x.id === l.id)) S.layers.push(l);
       for (const p of data.points) if (!p.layer || !S.layers.some(l => l.id === p.layer)) p.layer = S.layers[0].id;
       await saveLayers();
+      for (const ph of data.photos || []) {
+        if (S.photos.some(x => x.id === ph.id) || !ph.data) continue;
+        const blob = await (await fetch(ph.data)).blob();
+        const { data: _d, ...rest } = ph;
+        const rec = { ...rest, blob, thumb: await resizeImage(blob, 320, 0.75) };
+        await db.put('photos', rec); S.photos.push(rec);
+      }
       for (const t of data.tracks || []) if (!S.tracks.some(x => x.id === t.id)) { if (!S.layers.some(l => l.id === t.layer)) t.layer = S.layers[0].id; await db.put('tracks', t); S.tracks.push(t); }
       let added = 0, updated = 0;
       for (const p of data.points) {
@@ -968,8 +1192,34 @@ function quickLayers() {
         <div class="li-main" data-act="${l.id}"><b>${esc(l.name)}</b>${l.id === activeLayerId() ? ' <span class="pill">ativa</span>' : ''}<small>${n} pontos${nt ? ` · ${nt} caminhamentos` : ''} · toque para ativar</small></div></li>`;
     }).join('')}</ul>
     <label class="check"><input type="checkbox" id="lbl-toggle" ${S.settings.showLabels ? 'checked' : ''}> Mostrar nomes dos pontos</label>
-    <button class="btn" id="layers-manage">Gerenciar camadas</button>`);
+    <button class="btn" id="layers-manage">Gerenciar camadas de pontos</button>
+    <h3>Mapas sobrepostos</h3>
+    <p class="hint">Ligue um mapa (geofísica, geologia…) por cima do mapa de fundo e ajuste a transparência. Pontos e caminhamentos ficam sempre por cima.</p>
+    <ul class="layers">${overlayCandidates().map(m => {
+      const st = overlayState(m.id);
+      return `<li class="ov"><button class="eye ${st.on ? 'on' : ''}" data-ov="${m.id}">${st.on ? '👁' : '◌'}</button>
+        <div class="li-main"><b>${esc(m.name)}</b>
+        <input type="range" min="0" max="100" value="${Math.round(st.opacity * 100)}" data-opa="${m.id}" ${st.on ? '' : 'disabled'}>
+        <small>Opacidade <span data-opv="${m.id}">${Math.round(st.opacity * 100)}%</span></small></div></li>`;
+    }).join('') || '<li class="muted">Importe outro GeoPDF ou GeoTIFF para sobrepor.</li>'}</ul>
+    <h3>Mapa de fundo</h3>
+    <ul class="list">${S.maps.map(m => `<li class="${S.current?.id === m.id ? 'active' : ''}"><div class="li-main" data-base="${m.id}"><b>${S.current?.id === m.id ? '● ' : ''}${esc(m.name)}</b><small>${m.source}</small></div></li>`).join('')}</ul>`);
   const sh = $('#sheet');
+  sh.querySelectorAll('[data-ov]').forEach(b => (b.onclick = async () => {
+    const st = overlayState(b.dataset.ov); st.on = !st.on;
+    await saveSettings(); renderOverlays(); quickLayers();
+  }));
+  sh.querySelectorAll('[data-opa]').forEach(r => (r.oninput = () => {
+    const st = overlayState(r.dataset.opa); st.opacity = r.value / 100;
+    overlayLayers.get(r.dataset.opa)?.layer.setOpacity(st.opacity);
+    sh.querySelector(`[data-opv="${r.dataset.opa}"]`).textContent = r.value + '%';
+    clearTimeout(quickLayers.t); quickLayers.t = setTimeout(saveSettings, 500);
+  }));
+  sh.querySelectorAll('[data-base]').forEach(el => (el.onclick = () => {
+    const m = S.maps.find(x => x.id === el.dataset.base);
+    if (m.id === S.current?.id) return;
+    closeSheet(); openMap(m, { keepView: true });
+  }));
   sh.querySelectorAll('[data-eye]').forEach(b => (b.onclick = async () => {
     const l = S.layers.find(x => x.id === b.dataset.eye); l.visible = !l.visible;
     await saveLayers(); renderPoints(); renderTracks(); quickLayers();
@@ -986,7 +1236,7 @@ function quickMaps() {
     <div class="sheet-head"><h2>Trocar de mapa</h2><button class="x" data-close>✕</button></div>
     <ul class="list">${S.maps.map(m => `<li class="${S.current?.id === m.id ? 'active' : ''}"><div class="li-main" data-open="${m.id}"><b>${esc(m.name)}</b><small>${m.source}${containsGps(m) ? ' · <span class="here">📍 você está aqui</span>' : ''}</small></div></li>`).join('')}</ul>
     <button class="btn" id="maps-lib">Abrir a biblioteca</button>`);
-  $('#sheet').querySelectorAll('[data-open]').forEach(el => (el.onclick = () => { closeSheet(); openMap(S.maps.find(m => m.id === el.dataset.open)); }));
+  $('#sheet').querySelectorAll('[data-open]').forEach(el => (el.onclick = () => { closeSheet(); openMap(S.maps.find(m => m.id === el.dataset.open), { keepView: true }); }));
   $('#maps-lib').onclick = () => showLibrary('maps');
 }
 
@@ -1430,7 +1680,17 @@ function layerActions(l) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.9.0';
+const APP_VERSION = '0.11.0';
+
+// Altura real da tela: no app instalado (Tela de Início), usa a altura física do aparelho.
+function fitHeight() {
+  const portrait = window.matchMedia('(orientation: portrait)').matches;
+  const h = navigator.standalone ? (portrait ? Math.max(screen.height, screen.width) : Math.min(screen.height, screen.width)) : window.innerHeight;
+  document.documentElement.style.setProperty('--app-h', `${h}px`);
+}
+fitHeight();
+window.addEventListener('resize', fitHeight);
+window.addEventListener('orientationchange', () => setTimeout(fitHeight, 300));
 
 async function init() {
   $('#btn-menu').onclick = showMenu;
@@ -1467,6 +1727,10 @@ async function init() {
   S.layers = (await db.get('settings', 'layers')) || [{ id: 'default', name: 'Pontos de campo', visible: true }];
   for (const p of S.points) if (!p.layer || !S.layers.some(l => l.id === p.layer)) p.layer = S.layers[0].id;
   S.tracks = await db.getAll('tracks');
+  S.photos = await db.getAll('photos');
+  // Remove fotos de pontos que não chegaram a ser salvos.
+  for (const ph of S.photos.filter(ph => !S.points.some(p => p.id === ph.pointId))) db.del('photos', ph.id);
+  S.photos = S.photos.filter(ph => S.points.some(p => p.id === ph.pointId));
   if (S.settings.recordingId) {
     S.rec = S.tracks.find(t => t.id === S.settings.recordingId) || null;
     if (S.rec) { trackStats(S.rec); const a = S.rec.pts.filter(p => p[2] != null).pop(); S.rec._ref = a ? a[2] : null; startRecording(true); toast('Continuando o caminhamento que estava sendo gravado'); }
