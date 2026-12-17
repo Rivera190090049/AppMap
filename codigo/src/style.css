@@ -237,3 +237,7 @@ html, body { background: #0d1626; }
 .share-again { position: fixed; left: 50%; top: 40%; transform: translateX(-50%); z-index: 6000; padding: 16px 22px; border-radius: 16px; border: 0; background: var(--accent); color: var(--accent-fg); font-weight: 700; font-size: 16px; box-shadow: 0 6px 24px rgba(0,0,0,.6); }
 #mapscreen, #library, #sheetwrap, .ph-view { height: var(--app-h, 100dvh); }
 .btn[hidden] { display: none; }
+.pmarker.sel svg { transform: scale(1.35); filter: drop-shadow(0 0 0 #fff) drop-shadow(0 0 4px #e2cda0) drop-shadow(0 0 6px #e2cda0); }
+.sel-tip { background: rgba(13,22,38,.95); color: #f3ecdc; border: 1px solid #c9ad74; border-radius: 10px; font-size: 13px; padding: 5px 9px; box-shadow: 0 3px 10px rgba(0,0,0,.5); }
+.sel-tip small { color: #c8bfa8; }
+.sel-tip::before { border-top-color: #c9ad74 !important; }

@@ -109,6 +109,10 @@ const lmap = L.map('map', {
   minZoom: -6,
   maxZoom: 4,
   tapHold: true,
+  // Zoom (pinça, duplo toque, roda) sempre em torno do centro da tela/mira.
+  touchZoom: 'center',
+  scrollWheelZoom: 'center',
+  doubleClickZoom: 'center',
 });
 const pointsLayer = L.layerGroup().addTo(lmap);
 const gpsLayer = L.layerGroup().addTo(lmap);
@@ -362,9 +366,9 @@ function markerSvg(type, size = 22) {
   return `<svg width="${s}" height="${s}" viewBox="0 0 ${s} ${s}">${shape}</svg>`;
 }
 
-function pointIcon(p) {
-  const label = S.settings.showLabels ? `<span class="plabel">${esc(p.name)}</span>` : '';
-  return L.divIcon({ className: 'pmarker', html: markerSvg(p.type) + label, iconSize: [22, 22], iconAnchor: [11, 11] });
+function pointIcon(p, sel) {
+  const label = S.settings.showLabels && !sel ? `<span class="plabel">${esc(p.name)}</span>` : '';
+  return L.divIcon({ className: sel ? 'pmarker sel' : 'pmarker', html: markerSvg(p.type) + label, iconSize: [22, 22], iconAnchor: [11, 11] });
 }
 
 function renderPoints() {
@@ -375,8 +379,19 @@ function renderPoints() {
     if (hidden.has(p.layer)) continue;
     const [px, py] = S.tf.toPix(p.lon, p.lat);
     if (!insideMap(px, py, 50)) continue;
-    const m = L.marker(pix2ll(px, py), { icon: pointIcon(p), keyboard: false });
-    m.on('click', () => editPoint(p));
+    const sel = S.selected === p.id;
+    const m = L.marker(pix2ll(px, py), { icon: pointIcon(p, sel), keyboard: false, zIndexOffset: sel ? 900 : 0 });
+    // 1º toque seleciona e mostra o nome; 2º toque abre o ponto.
+    m.on('click', e => {
+      L.DomEvent.stopPropagation(e);
+      if (S.selected === p.id) { S.selected = null; renderPoints(); editPoint(p); }
+      else { S.selected = p.id; renderPoints(); }
+    });
+    if (sel) {
+      const d = S.gps ? ` · ${fmtDist(distance(S.gps.lon, S.gps.lat, p.lon, p.lat))}` : '';
+      m.bindTooltip(`<b>${esc(p.name)}</b> · ${esc(TYPES[p.type]?.label || '')}${d}<br><small>toque de novo para abrir</small>`,
+        { permanent: true, direction: 'top', offset: [0, -14], className: 'sel-tip' });
+    }
     pointsLayer.addLayer(m);
   }
 }
@@ -1177,6 +1192,7 @@ function updateMeasure() {
   }
   $('#measure-total').textContent = txt;
 }
+lmap.on('click', () => { if (S.selected && !S.measure) { S.selected = null; renderPoints(); } });
 lmap.on('click', e => {
   if (!S.measure || !S.tf) return;
   S.measure.push(S.tf.toLonLat(...ll2pix(e.latlng)));
@@ -1680,7 +1696,7 @@ function layerActions(l) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.11.0';
+const APP_VERSION = '0.12.0';
 
 // Altura real da tela: no app instalado (Tela de Início), usa a altura física do aparelho.
 function fitHeight() {
