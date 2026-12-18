@@ -689,8 +689,10 @@ function editPoint(p, isNew = false) {
       <div class="row3"><button type="button" class="btn" id="st-clino">📐 Plano (Sn)</button><button type="button" class="btn" id="st-clino-ln">📐 Linha (Ln)</button><button type="button" class="btn" id="st-stereo">🌐 Estereograma</button></div>
       <p class="hint">Planos: azimute de mergulho / mergulho (ex.: 120/35). Linhas: caimento / mergulho (ex.: 045/20).</p>
       <div class="row2">
-        <label>Medidas Ln (texto livre)<textarea name="ln" rows="2" placeholder="ex.: 120/35">${esc(p.ln)}</textarea></label>
-        <label>Medidas Sn (texto livre)<textarea name="sn" rows="2" placeholder="ex.: 210/45">${esc(p.sn)}</textarea></label>
+        <div><label>Medidas Ln (texto livre)<textarea name="ln" rows="2" placeholder="ex.: 045/20">${esc(p.ln)}</textarea></label>
+          <div class="free-btns"><button type="button" class="btn small" data-fclino="ln">📐 Medir Ln</button><button type="button" class="btn small" data-fstereo="line">🌐 Estereograma Ln</button></div></div>
+        <div><label>Medidas Sn (texto livre)<textarea name="sn" rows="2" placeholder="ex.: 210/45">${esc(p.sn)}</textarea></label>
+          <div class="free-btns"><button type="button" class="btn small" data-fclino="sn">📐 Medir Sn</button><button type="button" class="btn small" data-fstereo="plane">🌐 Estereograma Sn</button></div></div>
       </div>
       <label>Mineralogia<input name="mineralogy" value="${esc(p.mineralogy)}" autocomplete="off"></label>
       <label>Descrição da amostra
@@ -743,8 +745,17 @@ function editPoint(p, isNew = false) {
   bindPhotoSection(p);
   const structs = (p.structures || []).map(x => ({ ...x }));
   bindStructSection(structs);
-  S.formCtx = { pointId: p.id, list: structs, free: () => ({ sn: f.sn.value, ln: f.ln.value }) };
+  S.formCtx = { pointId: p.id, list: structs, free: () => ({ sn: f.sn.value, ln: f.ln.value }), name: () => f.name.value };
   $('#st-stereo').onclick = () => showStereo(S.formCtx);
+  // Botões embaixo das caixas de texto: a medida do clinômetro entra no próprio texto.
+  f.querySelectorAll('[data-fclino]').forEach(b => (b.onclick = () => {
+    const ta = f[b.dataset.fclino];
+    openClino(b.dataset.fclino, m => {
+      const v = fmtStruct(m) + (m.notes ? ` (${m.notes})` : '');
+      ta.value = ta.value.trim() ? `${ta.value.trim().replace(/;$/, '')}; ${v}` : v;
+    });
+  }));
+  f.querySelectorAll('[data-fstereo]').forEach(b => (b.onclick = () => showStereo(S.formCtx, b.dataset.fstereo)));
   $('#st-kind').onchange = e => { S.settings.lastStructKind = e.target.value; };
   $('#use-template').onclick = () => {
     const ta = f.sample;
@@ -2317,7 +2328,7 @@ function stereoItems(src, ctx) {
   }
   return out.filter(m => m.az !== '' && m.dip !== '' && m.az != null && m.dip != null);
 }
-function showStereo(ctx) {
+function showStereo(ctx, geomOnly = '') {
   const o = S.stereoOpts || (S.stereoOpts = { circles: true, poles: true, density: false, stats: true, off: {} });
   let src = ctx ? 'point' : 'all';
   const el = document.createElement('div');
@@ -2327,6 +2338,7 @@ function showStereo(ctx) {
   el.innerHTML = `
     <div class="cl-head"><b>Estereograma</b><button class="x" id="sn-close">✕</button></div>
     <label>Medidas de<select id="sn-src">${srcOpts()}</select></label>
+    <label>Mostrar<select id="sn-geom"><option value="">Planos e linhas</option><option value="line">Só linhas (Ln, eixos, estrias)</option><option value="plane">Só planos (Sn, S0, falhas…)</option></select></label>
     <div class="sn-kinds" id="sn-kinds"></div>
     <div class="sn-opts">
       <label class="check"><input type="checkbox" data-o="circles"> Planos (ciclográficas)</label>
@@ -2338,11 +2350,14 @@ function showStereo(ctx) {
     <div class="cl-btns"><button class="btn" id="sn-svgdl">Salvar SVG</button><button class="btn primary" id="sn-png">Compartilhar imagem</button></div>`;
   document.body.appendChild(el);
   el.querySelector('#sn-src').value = src;
+  let geom = geomOnly;
+  el.querySelector('#sn-geom').value = geom;
+  el.querySelector('#sn-geom').onchange = e => { geom = e.target.value; draw(); };
   el.querySelectorAll('[data-o]').forEach(c => { c.checked = !!o[c.dataset.o]; c.onchange = () => { o[c.dataset.o] = c.checked; draw(); }; });
   let svg = '';
-  const title = () => (src === 'point' ? `Ponto ${S.points.find(p => p.id === ctx?.pointId)?.name || ''}` : src === 'all' ? 'Todos os pontos' : `Camada ${S.layers.find(l => 'layer:' + l.id === src)?.name || ''}`);
+  const title = () => (geom === 'line' ? 'Ln · ' : geom === 'plane' ? 'Sn · ' : '') + (src === 'point' ? `Ponto ${ctx?.name?.() || S.points.find(p => p.id === ctx?.pointId)?.name || ''}` : src === 'all' ? 'Todos os pontos' : `Camada ${S.layers.find(l => 'layer:' + l.id === src)?.name || ''}`);
   const draw = () => {
-    const all = stereoItems(src, ctx);
+    const all = stereoItems(src, ctx).filter(m => !geom || STRUCT_KINDS[m.kind]?.geom === geom);
     const kinds = [...new Set(all.map(m => m.kind))];
     el.querySelector('#sn-kinds').innerHTML = kinds.length ? kinds.map(k => `<label class="chip"><input type="checkbox" data-k="${k}" ${o.off[k] ? '' : 'checked'}><span style="background:${KIND_COLORS[k] || '#555'}"></span>${STRUCT_KINDS[k]?.label || k}</label>`).join('') : '';
     el.querySelectorAll('[data-k]').forEach(c => (c.onchange = () => { o.off[c.dataset.k] = !c.checked; draw(); }));
@@ -2370,7 +2385,7 @@ async function svgToPng(svg, scale) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.16';
+const APP_VERSION = '0.16.1';
 
 // Altura real da tela. No iOS 26, o app aberto pela Tela de Início recebe uma janela mais curta
 // que a tela (falta a altura da barra de status) e corta o que é "fixed" no fim dessa janela.

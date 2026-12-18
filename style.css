@@ -312,3 +312,5 @@ html.ios-gap #mapscreen, html.ios-gap #library, html.ios-gap #sheetwrap, html.io
 .cl-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 0; background: #22314d; border-radius: 12px; padding: 3px; }
 .cl-seg button { border: 0; background: none; color: #f3ecdc; padding: 9px; border-radius: 10px; font-size: 15px; font-weight: 600; }
 .cl-seg button.on { background: #c9ad74; color: #14213a; }
+.free-btns { display: grid; gap: 6px; margin-top: 6px; }
+.free-btns .btn { margin: 0; font-size: 13px; padding: 7px 4px; }
