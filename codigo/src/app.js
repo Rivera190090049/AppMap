@@ -473,10 +473,10 @@ function addPointAtGps(type) {
   editPoint(newPoint(g.lon, g.lat, { alt: g.alt, acc: g.acc, source: 'gps' }), true);
 }
 
-// Atalhos na tela do mapa: os dois primeiros tipos (por padrão, vermelho = ponto e azul = controle).
+// Atalho na tela do mapa: só o primeiro tipo (ponto vermelho). O ponto de controle fica no seletor de tipo.
 function renderQuick() {
   const q = $('#quick');
-  const ids = Object.keys(TYPES).filter(k => k !== '__preview').slice(0, 2);
+  const ids = Object.keys(TYPES).filter(k => k !== '__preview').slice(0, 1);
   q.innerHTML = ids.map(id => {
     const t = TYPES[id];
     return `<button class="quick" data-type="${id}" style="background:${t.color}" aria-label="Marcar ${esc(t.label)} aqui">${esc(t.prefix || 'P')}</button>`;
@@ -780,49 +780,74 @@ function northAngle(lon, lat) {
 function renderGps() {
   const info = $('#info');
   const g = S.gps;
-  if (!g) { info.innerHTML = recInfoHtml() + '<span class="muted">Aguardando GPS…</span>'; bindTargetStop(); return; }
+  if (!g) { setInfo('<span class="muted">Aguardando GPS…</span>'); return; }
   const gu = lonLatToUtm(g.lon, g.lat);
-  let html = recInfoHtml() + `<span class="gps-line">GPS ±${Math.round(g.acc)} m${g.alt != null ? ` · Alt. ${Math.round(g.alt)} m` : ''}</span>` +
+  let html = `<span class="gps-line">GPS ±${Math.round(g.acc)} m${g.alt != null ? ` · Alt. ${Math.round(g.alt)} m` : ''}</span>` +
     `<span class="gps-utm">Zona ${gu.zone}${gu.south ? 'S' : 'N'} · ${Math.round(gu.e)} E · ${Math.round(gu.n)} N</span>`;
   if (S.target) {
     const d = distance(g.lon, g.lat, S.target.lon, S.target.lat);
     const b = bearing(g.lon, g.lat, S.target.lon, S.target.lat);
     html += `<div class="target">→ ${esc(S.target.name)}: ${d >= 1000 ? (d / 1000).toFixed(2) + ' km' : Math.round(d) + ' m'} · rumo ${Math.round(b)}° <button id="stop-target">parar</button></div>`;
   }
-  if (!S.tf) { info.innerHTML = html; bindTargetStop(); return; }
+  if (!S.tf) { setInfo(html); return; }
   const [px, py] = S.tf.toPix(g.lon, g.lat);
   const inside = insideMap(px, py);
   if (!inside) html = `<div class="warn">Você está fora da área deste mapa</div>${html}`;
-  info.innerHTML = html;
-  bindTargetStop();
+  setInfo(html);
 
   const ll = pix2ll(px, py);
   const rad = g.acc / S.tf.mPerPx;
-  let hdg = S.heading != null ? S.heading : (g.speed > 1 && g.gpsHeading != null ? g.gpsHeading : null);
-  const rot = hdg != null ? hdg + northAngle(g.lon, g.lat) : null;
-  const html2 = `<div class="gps-dot">${rot != null ? `<div class="gps-cone" style="transform:rotate(${rot}deg)"></div>` : ''}<div class="gps-core"></div></div>`;
+  const html2 = '<div class="gps-dot"><div class="gps-cone" hidden></div><div class="gps-core"></div></div>';
   if (!gpsMarker) {
     accCircle = L.circle(ll, { radius: rad, color: '#1e88e5', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(gpsLayer);
     gpsMarker = L.marker(ll, { zIndexOffset: 1000, icon: L.divIcon({ className: 'gps-wrap', html: html2, iconSize: [60, 60], iconAnchor: [30, 30] }), interactive: false, keyboard: false }).addTo(gpsLayer);
   } else {
     accCircle.setLatLng(ll).setRadius(rad);
     gpsMarker.setLatLng(ll);
-    const el = gpsMarker.getElement();
-    if (el) el.innerHTML = html2;
   }
+  renderHeading();
   if (S.target) {
     const [tx, ty] = S.tf.toPix(S.target.lon, S.target.lat);
     targetLine.setLatLngs([ll, pix2ll(tx, ty)]);
   }
-  if (S.follow && inside) lmap.panTo(ll, { animate: true });
+  // Segue a posição só quando ela muda (a bússola não move o mapa).
+  if (S.follow && inside && (renderGps.lastLon !== g.lon || renderGps.lastLat !== g.lat || renderGps.lastMap !== S.tf)) {
+    renderGps.lastLon = g.lon; renderGps.lastLat = g.lat; renderGps.lastMap = S.tf;
+    lmap.panTo(ll, { animate: true });
+  }
 }
 
-function bindTargetStop() {
-  const b = $('#stop-target');
-  if (b) b.onclick = () => setTarget(null);
-  const r = $('#stop-rec');
-  if (r) r.onclick = stopRecording;
+// Só gira o cone de direção: chamado a cada leitura da bússola, precisa ser leve.
+function renderHeading() {
+  const g = S.gps, el = gpsMarker?.getElement()?.querySelector('.gps-cone');
+  if (!el || !g || !S.tf) return;
+  const hdg = S.heading != null ? S.heading : (g.speed > 1 && g.gpsHeading != null ? g.gpsHeading : null);
+  if (hdg == null) { el.hidden = true; return; }
+  if (renderHeading.na == null || renderHeading.at !== g || renderHeading.tf !== S.tf) { renderHeading.na = northAngle(g.lon, g.lat); renderHeading.at = g; renderHeading.tf = S.tf; }
+  el.hidden = false;
+  el.style.transform = `rotate(${(hdg + renderHeading.na).toFixed(1)}deg)`;
 }
+
+// Atualiza o quadro do GPS só quando o texto muda (os botões continuam tocáveis).
+function setInfo(html) {
+  const info = $('#info');
+  if (!info._main) {
+    info.innerHTML = '<div class="rec" hidden><span class="rec-txt"></span> <button id="stop-rec">parar</button></div><div class="info-main"></div>';
+    info._rec = info.querySelector('.rec'); info._recTxt = info.querySelector('.rec-txt'); info._main = info.querySelector('.info-main');
+  }
+  const t = S.rec;
+  info._rec.hidden = !t;
+  if (t) {
+    const dur = Date.now() - new Date(t.created).getTime();
+    const txt = `● ${fmtDist(t.dist)} · ${fmtDur(dur)}${t.gain || t.loss ? ` · ↑${Math.round(t.gain)} ↓${Math.round(t.loss)} m` : ''}`;
+    if (info._recTxt.textContent !== txt) info._recTxt.textContent = txt;
+  }
+  if (info._html === html) return;
+  info._html = html;
+  info._main.innerHTML = html;
+}
+
+function bindTargetStop() {}
 
 function setTarget(p) {
   S.target = p;
@@ -857,7 +882,7 @@ function onOrientation(e) {
   if (h == null) return;
   const screenAngle = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
   S.heading = (h + screenAngle + Number(S.settings.declination || 0) + 360) % 360;
-  if (!onOrientation.raf) onOrientation.raf = requestAnimationFrame(() => { onOrientation.raf = 0; renderGps(); });
+  if (!onOrientation.raf) onOrientation.raf = requestAnimationFrame(() => { onOrientation.raf = 0; renderHeading(); });
 }
 // A bússola fica sempre ligada (opção "compassAlways"). No iPhone a permissão só pode ser
 // pedida num toque: se ainda não foi dada, o primeiro toque em qualquer lugar do app pede.
@@ -2285,7 +2310,7 @@ async function svgToPng(svg, scale) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.15';
+const APP_VERSION = '0.15.1';
 
 // Altura real da tela. No iOS 26, o app aberto pela Tela de Início recebe uma janela mais curta
 // que a tela (falta a altura da barra de status) e corta o que é "fixed" no fim dessa janela.
@@ -2323,6 +2348,10 @@ async function init() {
   $('#lib-file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importMapFile(f); };
   document.querySelectorAll('#library .seg button').forEach(b => (b.onclick = () => showLibrary(b.dataset.tab)));
   $('#btn-follow').onclick = () => setFollow(!S.follow);
+  $('#info').addEventListener('click', e => {
+    if (e.target.closest('#stop-rec')) stopRecording();
+    else if (e.target.closest('#stop-target')) setTarget(null);
+  });
   $('#btn-compass').onclick = toggleCompass;
   $('#btn-add').onclick = () => addPointAtGps();
   $('#btn-rec').onclick = () => (S.rec ? stopRecording() : startRecording());
