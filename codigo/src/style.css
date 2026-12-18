@@ -279,3 +279,18 @@ html.ios-gap #mapscreen, html.ios-gap #library, html.ios-gap #sheetwrap, html.io
 .ph-dir.r { transform: translateX(-100%); }
 .ph-dir[hidden] { display: none; }
 .ph-bar { flex-wrap: wrap; }
+#info .gps-line, #info .gps-utm { display: block; white-space: nowrap; }
+#info .gps-utm { color: #f3ecdc; font-weight: 600; }
+.stereo { background: #0d1626; color: #f3ecdc; padding: calc(var(--st, 0px) + 12px) 14px calc(var(--sb, 0px) + 14px); overflow-y: auto; gap: 8px; }
+.stereo select { width: 100%; }
+.sn-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.sn-kinds .chip { display: inline-flex; align-items: center; gap: 5px; background: #22314d; border-radius: 14px; padding: 4px 10px 4px 6px; font-size: 13px; margin: 0; }
+.sn-kinds .chip span { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.sn-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; font-size: 13px; }
+.sn-opts .check { margin: 2px 0; }
+.sn-svg { background: #fff; border-radius: 12px; padding: 4px; flex: none; }
+.sn-svg svg { width: 100%; height: auto; display: block; }
+.sn-svg .hint { color: #333; text-align: center; }
+.clino #cl-stereo { margin-top: 4px; }
+.sn-kinds .chip input { width: auto; margin: 0; flex: none; }
+.sn-kinds .chip span { flex: none; }

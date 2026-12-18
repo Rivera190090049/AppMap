@@ -1,5 +1,6 @@
 import { lonLatToUtm } from './georef.js';
 import { makeZip } from './zip.js';
+import { shapefileFiles } from './shp.js';
 import { STRUCT_KINDS, fmtStruct, strikeOf, structText, otherStructText } from './structs.js';
 
 const xmlEsc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
@@ -249,4 +250,46 @@ export async function shareOrDownload(blob, filename) {
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
   return true;
+}
+
+// Shapefile (.zip): uma camada para cada tipo de geometria, em WGS 84.
+const SHP_NAMES = {
+  ponto: 'PONTO', coordenada: 'COORD_UTM', tipo_afloramento: 'TIPO_AFLOR', litologia: 'LITOLOGIA', descricao: 'DESCRICAO',
+  medidas_ln: 'MEDIDAS_LN', medidas_sn: 'MEDIDAS_SN', mineralogia: 'MINERALOG', outras_estruturas: 'OUTRAS_EST',
+  desc_amostra: 'DESC_AMOST', observacoes: 'OBS', fotos: 'FOTOS', marcador: 'MARCADOR', latitude: 'LAT', longitude: 'LON',
+  utm_zona: 'ZONA_UTM', utm_e: 'UTM_E', utm_n: 'UTM_N', altitude_m: 'ALT_M', precisao_m: 'PRECISAO_M', data: 'DATA',
+};
+const NUMERIC = { latitude: 7, longitude: 7, utm_e: 0, utm_n: 0, altitude_m: 0, precisao_m: 0 };
+export function toShapefile(points, TYPES, tracks = [], features = []) {
+  const files = [];
+  const { cols, rows: rs } = rows(points, TYPES);
+  if (rs.length) files.push(...shapefileFiles({
+    name: 'pontos', type: 1, geoms: rs.map(r => [r.p.lon, r.p.lat]),
+    fields: cols.map(c => (c.key in NUMERIC ? { name: SHP_NAMES[c.key], type: 'N', len: 18, dec: NUMERIC[c.key] } : { name: SHP_NAMES[c.key] || c.key.slice(0, 10), type: 'C', len: 254 })),
+    records: rs.map(r => r.values),
+  }));
+  const st = [];
+  for (const p of sortPoints(points)) for (const m of p.structures || []) st.push({ p, m });
+  if (st.length) files.push(...shapefileFiles({
+    name: 'estruturas', type: 1, geoms: st.map(({ p }) => [p.lon, p.lat]),
+    fields: [{ name: 'PONTO', type: 'C', len: 40 }, { name: 'ESTRUTURA', type: 'C', len: 40 }, { name: 'GEOMETRIA', type: 'C', len: 6 }, { name: 'MEDIDA', type: 'C', len: 8 },
+      { name: 'AZIMUTE', type: 'N', len: 5, dec: 0 }, { name: 'MERGULHO', type: 'N', len: 4, dec: 0 }, { name: 'DIRECAO', type: 'N', len: 5, dec: 0 },
+      { name: 'METODO', type: 'C', len: 12 }, { name: 'OBS', type: 'C', len: 254 }],
+    records: st.map(({ p, m }) => {
+      const k = STRUCT_KINDS[m.kind] || { label: m.kind, geom: 'plane' };
+      return [p.name, k.label, k.geom === 'plane' ? 'Plano' : 'Linha', fmtStruct(m), Math.round(m.az), Math.round(m.dip), k.geom === 'plane' ? Math.round(strikeOf(m.az)) : '', m.method === 'clino' ? 'Clinometro' : 'Digitada', m.notes || ''];
+    }),
+  }));
+  const fFields = [{ name: 'NOME', type: 'C', len: 80 }, { name: 'TIPO', type: 'C', len: 40 }, { name: 'LITOLOGIA', type: 'C', len: 120 }, { name: 'DESCRICAO', type: 'C', len: 254 }, { name: 'MEDIDA', type: 'C', len: 60 }, { name: 'COR', type: 'C', len: 7 }];
+  for (const [geom, name, type] of [['line', 'linhas', 3], ['polygon', 'poligonos', 5]]) {
+    const fs = features.filter(f => f.geom === geom && f.coords.length >= (geom === 'polygon' ? 3 : 2));
+    if (fs.length) files.push(...shapefileFiles({ name, type, geoms: fs.map(f => f.coords.map(c => [c[0], c[1]])), fields: fFields, records: fs.map(f => featureInfo(f).map(x => x[1])) }));
+  }
+  const trs = tracks.filter(t => t.pts.length > 1);
+  if (trs.length) files.push(...shapefileFiles({
+    name: 'caminhamentos', type: 3, geoms: trs.map(t => t.pts.map(p => [p[0], p[1]])),
+    fields: [{ name: 'NOME', type: 'C', len: 80 }, ...TRACK_KEYS.map(k => ({ name: k.replace('distancia_m', 'DIST_M').replace('subida_m', 'SUBIDA_M').replace('descida_m', 'DESCIDA_M').replace('alt_min_m', 'ALT_MIN_M').replace('alt_max_m', 'ALT_MAX_M').toUpperCase().slice(0, 10), type: 'C', len: 30 }))],
+    records: trs.map(t => [t.name, ...trackInfo(t).map(x => x[1])]),
+  }));
+  return makeZip(files, 'application/zip');
 }

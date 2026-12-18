@@ -3,6 +3,7 @@ import { db, uid } from './db.js';
 import { loadMapFile, CrsNeeded } from './loaders.js';
 import { mapTransform, lonLatToUtm, distance, bearing, parseCrs, fitAffine, applyAffine } from './georef.js';
 import * as EX from './export.js';
+import { stereonetSvg, KIND_COLORS } from './stereo.js';
 import { STRUCT_KINDS, fmtStruct, strikeOf, parseStruct, deviceAxes, planeFromNormal, lineFromAxis, meanVec } from './structs.js';
 const { toGPX, shareOrDownload } = EX;
 import { makeZip } from './zip.js';
@@ -17,6 +18,7 @@ function withPhotos(points) {
   });
 }
 const fx = fts => fts.map(f => ({ ...f, _typeLabel: FEATURE_TYPES[f.ftype]?.label || f.ftype, _summary: featureSummary(f), _color: featureStyle(f).color }));
+const toShapefile = (pts, T, trs = [], fts = []) => EX.toShapefile(withPhotos(pts), T, trs, fx(fts));
 const toGeoJSON = (pts, T, fts = []) => EX.toGeoJSON(withPhotos(pts), T, fx(fts));
 const toCSV = (pts, T) => EX.toCSV(withPhotos(pts), T);
 const toXLSX = (pts, T) => EX.toXLSX(withPhotos(pts), T);
@@ -677,7 +679,7 @@ function editPoint(p, isNew = false) {
         <input id="st-notes" placeholder="obs." autocomplete="off">
         <button type="button" class="btn small inline" id="st-add">＋</button>
       </div>
-      <button type="button" class="btn" id="st-clino">📐 Medir com o clinômetro</button>
+      <div class="row2"><button type="button" class="btn" id="st-clino">📐 Clinômetro</button><button type="button" class="btn" id="st-stereo">🌐 Estereograma</button></div>
       <p class="hint">Planos: azimute de mergulho / mergulho (ex.: 120/35). Linhas: caimento / mergulho (ex.: 045/20).</p>
       <div class="row2">
         <label>Medidas Ln (texto livre)<textarea name="ln" rows="2" placeholder="ex.: 120/35">${esc(p.ln)}</textarea></label>
@@ -720,6 +722,8 @@ function editPoint(p, isNew = false) {
   bindPhotoSection(p);
   const structs = (p.structures || []).map(x => ({ ...x }));
   bindStructSection(structs);
+  $('#st-stereo').onclick = () => showStereo({ pointId: p.id, list: structs });
+  S.formCtx = { pointId: p.id, list: structs };
   $('#st-kind').onchange = e => { S.settings.lastStructKind = e.target.value; };
   $('#use-template').onclick = () => {
     const ta = f.sample;
@@ -777,7 +781,9 @@ function renderGps() {
   const info = $('#info');
   const g = S.gps;
   if (!g) { info.innerHTML = recInfoHtml() + '<span class="muted">Aguardando GPS…</span>'; bindTargetStop(); return; }
-  let html = recInfoHtml() + `<span class="gps-line">GPS ±${Math.round(g.acc)} m${g.alt != null ? ` · Alt. ${Math.round(g.alt)} m` : ''}</span>`;
+  const gu = lonLatToUtm(g.lon, g.lat);
+  let html = recInfoHtml() + `<span class="gps-line">GPS ±${Math.round(g.acc)} m${g.alt != null ? ` · Alt. ${Math.round(g.alt)} m` : ''}</span>` +
+    `<span class="gps-utm">Zona ${gu.zone}${gu.south ? 'S' : 'N'} · ${Math.round(gu.e)} E · ${Math.round(gu.n)} N</span>`;
   if (S.target) {
     const d = distance(g.lon, g.lat, S.target.lon, S.target.lat);
     const b = bearing(g.lon, g.lat, S.target.lon, S.target.lat);
@@ -1002,13 +1008,14 @@ function showExport() {
     <h3>Tabela de pontos</h3>
     <button class="btn" id="ex-xlsx">Gerar tabela Excel (.xlsx)</button>
     <h3>Exportar pontos, linhas e polígonos</h3>
-    <p class="hint">KMZ/KML abrem no Google Earth, Google Maps (Meus Mapas) e ArcGIS. GeoJSON abre no QGIS e ArcGIS. Linhas e polígonos vão no KMZ, KML e GeoJSON. A tabela Excel traz uma aba só com as medidas estruturais.</p>
+    <p class="hint">KMZ/KML abrem no Google Earth, Google Maps (Meus Mapas) e ArcGIS. GeoJSON e Shapefile (.zip com pontos, estruturas, linhas, polígonos e caminhamentos, em WGS 84) abrem no QGIS e ArcGIS. Linhas e polígonos vão no KMZ, KML e GeoJSON. A tabela Excel traz uma aba só com as medidas estruturais.</p>
     <div class="row2">
       <button class="btn" id="ex-kmz">KMZ</button>
       <button class="btn" id="ex-kml">KML</button>
       <button class="btn" id="ex-geojson">GeoJSON</button>
       <button class="btn" id="ex-csv">CSV</button>
       <button class="btn" id="ex-gpx">GPX</button>
+      <button class="btn" id="ex-shp">Shapefile</button>
     </div>
     <h3>Restaurar</h3>
     <label class="btn file">Restaurar backup (.json)<input type="file" id="restore" accept=".json,application/json" hidden></label>`);
@@ -1017,6 +1024,7 @@ function showExport() {
   $('#ex-kml').onclick = () => shareOrDownload(new Blob([toKML(S.points, TYPES, S.tracks, S.features)], { type: 'application/vnd.google-earth.kml+xml' }), `pontos-${stamp}.kml`);
   $('#ex-kmz').onclick = () => shareOrDownload(toKMZ(S.points, TYPES, S.tracks, S.features), `pontos-${stamp}.kmz`);
   $('#ex-xlsx').onclick = () => shareOrDownload(toXLSX(S.points, TYPES), `tabela-pontos-${stamp}.xlsx`);
+  $('#ex-shp').onclick = () => shareOrDownload(toShapefile(S.points, TYPES, S.tracks, S.features), `appmap-shapefile-${stamp}.zip`);
   $('#ex-gpx').onclick = () => shareOrDownload(new Blob([toGPX(S.points, S.tracks)], { type: 'application/gpx+xml' }), `appmap-${stamp}.gpx`);
   $('#ex-csv').onclick = () => shareOrDownload(new Blob(['\ufeff' + toCSV(S.points, TYPES)], { type: 'text/csv' }), `pontos-${stamp}.csv`);
   $('#ex-backup').onclick = async () => {
@@ -1187,6 +1195,7 @@ function showMenu() {
       <li><button data-act="layers">🗂️ Camadas</button></li>
       <li><button data-act="points">📍 Pontos</button></li>
       <li><button data-act="tracks">🥾 Caminhamentos</button></li>
+      <li><button data-act="stereo">🌐 Estereograma</button></li>
       <li><button data-act="export">💾 Exportar e backup</button></li>
       <li><button data-act="wake">${S.wakeLock ? '🔆 Tela sempre ligada: ativada' : '🔅 Manter a tela ligada'}</button></li>
       <li><button data-act="settings">⚙️ Configurações</button></li>
@@ -1194,7 +1203,7 @@ function showMenu() {
     </ul>
     <p class="hint">Versão ${APP_VERSION} · ${fitHeight.info || ''}</p>`);
   $('#sheet').querySelectorAll('[data-act]').forEach(b => (b.onclick = () => {
-    ({ maps: showMaps, layers: () => { closeSheet(); showLibrary('layers'); }, points: showPoints, tracks: showTracks, export: showExport, settings: showSettings, help: showHelp, wake: toggleWake })[b.dataset.act]();
+    ({ maps: showMaps, layers: () => { closeSheet(); showLibrary('layers'); }, points: showPoints, tracks: showTracks, export: showExport, stereo: () => { closeSheet(); showStereo(null); }, settings: showSettings, help: showHelp, wake: toggleWake })[b.dataset.act]();
   }));
 }
 
@@ -1635,11 +1644,12 @@ function showCampo() {
       <small>${esc(FEATURE_TYPES[f.ftype]?.label || '')} · ${featureSummary(f)}</small></div></li>`).join('');
   $('#lib-content').innerHTML = `
     <div class="campo-stats"><div><b>${S.points.length}</b><small>pontos</small></div><div><b>${S.tracks.length}</b><small>caminhamentos</small></div><div><b>Dia ${mappingDay()}</b><small>de mapeamento</small></div></div>
-    <button class="btn primary" id="campo-export">Exportar e backup</button>
+    <div class="row2"><button class="btn primary" id="campo-export">Exportar e backup</button><button class="btn" id="campo-stereo">🌐 Estereograma</button></div>
     <h3 class="lib-h3">Pontos</h3><ul class="list">${pts || '<li class="muted">Nenhum ponto ainda.</li>'}</ul>
     <h3 class="lib-h3">Linhas e polígonos</h3><ul class="list">${fts || '<li class="muted">Nenhum desenho. No mapa, toque no lápis ✏️ para desenhar.</li>'}</ul>
     <h3 class="lib-h3">Caminhamentos</h3><ul class="list">${trs || '<li class="muted">Nenhum caminhamento. No mapa, toque em ⏺ para gravar.</li>'}</ul>`;
   $('#campo-export').onclick = showExport;
+  $('#campo-stereo').onclick = () => showStereo(null);
   document.querySelectorAll('#lib-content [data-pt]').forEach(el => (el.onclick = () => editPoint(S.points.find(p => p.id === el.dataset.pt))));
   document.querySelectorAll('#lib-content [data-ft]').forEach(el => (el.onclick = () => editFeature(S.features.find(f => f.id === el.dataset.ft))));
   document.querySelectorAll('#lib-content [data-tr]').forEach(el => (el.onclick = () => showTrack(S.tracks.find(t => t.id === el.dataset.tr))));
@@ -1804,6 +1814,7 @@ function layerActions(l) {
       <li><button data-a="active">✅ Usar para os novos pontos</button></li>
       <li><button data-a="kmz">📤 Exportar camada (KMZ)</button></li>
       <li><button data-a="kml">📤 Exportar camada (KML)</button></li>
+      <li><button data-a="shp">📤 Exportar camada (Shapefile)</button></li>
       <li><button data-a="gpx">📤 Exportar camada (GPX)</button></li>
       <li><button data-a="xlsx">📊 Tabela da camada (Excel)</button></li>
       <li><button data-a="rename">✎ Renomear</button></li>
@@ -1812,6 +1823,7 @@ function layerActions(l) {
   const act = {
     active: async () => { S.settings.activeLayer = l.id; await saveSettings(); showLibrary('layers'); toast(`Novos pontos vão para "${l.name}"`); },
     kmz: () => shareOrDownload(toKMZ(pts(), TYPES, trs(), fts()), `${fname}.kmz`),
+    shp: () => shareOrDownload(toShapefile(pts(), TYPES, trs(), fts()), `${fname}-shapefile.zip`),
     gpx: () => shareOrDownload(new Blob([toGPX(pts(), trs())], { type: 'application/gpx+xml' }), `${fname}.gpx`),
     kml: () => shareOrDownload(new Blob([toKML(pts(), TYPES, trs(), fts())], { type: 'application/vnd.google-earth.kml+xml' }), `${fname}.kml`),
     xlsx: () => shareOrDownload(toXLSX(pts(), TYPES), `${fname}-tabela.xlsx`),
@@ -1922,7 +1934,8 @@ async function openClino(kind, onSave) {
     <div class="cl-sub" id="cl-sub">Aguardando os sensores…</div>
     <div class="cl-state" id="cl-state"></div>
     <label class="cl-notes">Observação<input id="cl-notes" autocomplete="off" placeholder="opcional"></label>
-    <div class="cl-btns"><button class="btn" id="cl-lock">Travar leitura</button><button class="btn primary" id="cl-save">Salvar medida</button></div>`;
+    <div class="cl-btns"><button class="btn" id="cl-lock">Travar leitura</button><button class="btn primary" id="cl-save">Salvar medida</button></div>
+    <button class="btn" id="cl-stereo">🌐 Ver estereograma</button>`;
   document.body.appendChild(el);
   const tip = () => {
     $('#cl-tip').textContent = STRUCT_KINDS[CL.kind].geom === 'plane'
@@ -1932,6 +1945,7 @@ async function openClino(kind, onSave) {
   tip();
   $('#cl-kind').onchange = e => { CL.kind = e.target.value; CL.locked = null; CL.buf = []; tip(); renderClino(); };
   $('#cl-close').onclick = closeClino;
+  $('#cl-stereo').onclick = () => showStereo(S.formCtx && $('#pform') ? S.formCtx : null);
   $('#cl-lock').onclick = () => { CL.locked = CL.locked ? null : clinoReading(); renderClino(); };
   $('#cl-save').onclick = () => {
     const r = CL.locked || clinoReading();
@@ -2204,9 +2218,74 @@ function editFeature(f, isNew = false) {
   };
 }
 
+// ------------------------------------------------------------------ Estereograma
+
+// ctx: { pointId, list } — medidas ainda não salvas do ponto aberto no formulário.
+function stereoItems(src, ctx) {
+  const out = [];
+  for (const p of S.points) {
+    if (src === 'point' && p.id !== ctx?.pointId) continue;
+    if (src.startsWith('layer:') && p.layer !== src.slice(6)) continue;
+    const list = ctx && p.id === ctx.pointId ? ctx.list : p.structures || [];
+    for (const m of list) out.push({ ...m, point: p.name });
+  }
+  if ((src === 'point' || src === 'all') && ctx && !S.points.some(p => p.id === ctx.pointId)) for (const m of ctx.list) out.push(m);
+  return out.filter(m => m.az !== '' && m.dip !== '' && m.az != null && m.dip != null);
+}
+function showStereo(ctx) {
+  const o = S.stereoOpts || (S.stereoOpts = { circles: true, poles: true, density: false, stats: true, off: {} });
+  let src = ctx ? 'point' : 'all';
+  const el = document.createElement('div');
+  el.className = 'ph-view stereo';
+  const srcOpts = () => `${ctx ? '<option value="point">Este ponto</option>' : ''}<option value="all">Todos os pontos</option>` +
+    S.layers.map(l => `<option value="layer:${l.id}">Camada: ${esc(l.name)}</option>`).join('');
+  el.innerHTML = `
+    <div class="cl-head"><b>Estereograma</b><button class="x" id="sn-close">✕</button></div>
+    <label>Medidas de<select id="sn-src">${srcOpts()}</select></label>
+    <div class="sn-kinds" id="sn-kinds"></div>
+    <div class="sn-opts">
+      <label class="check"><input type="checkbox" data-o="circles"> Planos (ciclográficas)</label>
+      <label class="check"><input type="checkbox" data-o="poles"> Polos dos planos</label>
+      <label class="check"><input type="checkbox" data-o="density"> Densidade (contorno)</label>
+      <label class="check"><input type="checkbox" data-o="stats"> Plano médio e eixo π</label>
+    </div>
+    <div class="sn-svg" id="sn-svg"></div>
+    <div class="cl-btns"><button class="btn" id="sn-svgdl">Salvar SVG</button><button class="btn primary" id="sn-png">Compartilhar imagem</button></div>`;
+  document.body.appendChild(el);
+  el.querySelector('#sn-src').value = src;
+  el.querySelectorAll('[data-o]').forEach(c => { c.checked = !!o[c.dataset.o]; c.onchange = () => { o[c.dataset.o] = c.checked; draw(); }; });
+  let svg = '';
+  const title = () => (src === 'point' ? `Ponto ${S.points.find(p => p.id === ctx?.pointId)?.name || ''}` : src === 'all' ? 'Todos os pontos' : `Camada ${S.layers.find(l => 'layer:' + l.id === src)?.name || ''}`);
+  const draw = () => {
+    const all = stereoItems(src, ctx);
+    const kinds = [...new Set(all.map(m => m.kind))];
+    el.querySelector('#sn-kinds').innerHTML = kinds.length ? kinds.map(k => `<label class="chip"><input type="checkbox" data-k="${k}" ${o.off[k] ? '' : 'checked'}><span style="background:${KIND_COLORS[k] || '#555'}"></span>${STRUCT_KINDS[k]?.label || k}</label>`).join('') : '';
+    el.querySelectorAll('[data-k]').forEach(c => (c.onchange = () => { o.off[c.dataset.k] = !c.checked; draw(); }));
+    const items = all.filter(m => !o.off[m.kind]);
+    svg = stereonetSvg(items, { ...o, title: title() });
+    el.querySelector('#sn-svg').innerHTML = items.length ? svg : '<p class="hint">Nenhuma medida estrutural aqui ainda.</p>' + svg;
+  };
+  el.querySelector('#sn-src').onchange = e => { src = e.target.value; draw(); };
+  el.querySelector('#sn-close').onclick = () => el.remove();
+  const fname = () => `estereograma-${safeName(title())}`;
+  el.querySelector('#sn-svgdl').onclick = () => shareOrDownload(new Blob([svg], { type: 'image/svg+xml' }), `${fname()}.svg`);
+  el.querySelector('#sn-png').onclick = () => shareOrDownload(svgToPng(svg, 3), `${fname()}.png`);
+  draw();
+}
+async function svgToPng(svg, scale) {
+  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  const img = new Image();
+  await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
+  const c = document.createElement('canvas');
+  c.width = img.width * scale; c.height = img.height * scale;
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  URL.revokeObjectURL(url);
+  return new Promise(res => c.toBlob(res, 'image/png'));
+}
+
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.14';
+const APP_VERSION = '0.15';
 
 // Altura real da tela. No iOS 26, o app aberto pela Tela de Início recebe uma janela mais curta
 // que a tela (falta a altura da barra de status) e corta o que é "fixed" no fim dessa janela.
