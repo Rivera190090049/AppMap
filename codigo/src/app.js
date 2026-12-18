@@ -53,6 +53,7 @@ const DEFAULT_TYPES = [
   { id: 'estrutura', label: 'Estrutura', color: '#fb8c00', shape: 'diamond', prefix: 'ES' },
   { id: 'outro', label: 'Outro', color: '#616161', shape: 'star', prefix: 'OU' },
 ];
+const PIN_COLORS = ['#e53935', '#d81b60', '#8e24aa', '#3949ab', '#1e88e5', '#00acc1', '#43a047', '#7cb342', '#fdd835', '#fb8c00', '#6d4c41', '#757575', '#212121', '#ffffff'];
 const SHAPES = { circle: 'Círculo', square: 'Quadrado', triangle: 'Triângulo', diamond: 'Losango', star: 'Estrela' };
 const TYPES = {};
 function rebuildTypes() {
@@ -353,8 +354,9 @@ lmap.on('moveend', () => {
 
 // ------------------------------------------------------------------ Pontos
 
-function markerSvg(type, size = 22) {
-  const t = TYPES[type] || { label: type, color: '#9e9e9e', shape: 'circle' };
+function markerSvg(type, size = 22, ov = null) {
+  const base = TYPES[type] || { label: type, color: '#9e9e9e', shape: 'circle' };
+  const t = { ...base, color: ov?.color || base.color, shape: ov?.shape || base.shape };
   const s = size, h = s / 2;
   const stroke = 'stroke="#fff" stroke-width="2"';
   let shape;
@@ -378,7 +380,7 @@ function markerSvg(type, size = 22) {
 
 function pointIcon(p, sel) {
   const label = S.settings.showLabels && !sel ? `<span class="plabel">${esc(p.name)}</span>` : '';
-  return L.divIcon({ className: sel ? 'pmarker sel' : 'pmarker', html: markerSvg(p.type) + label, iconSize: [22, 22], iconAnchor: [11, 11] });
+  return L.divIcon({ className: sel ? 'pmarker sel' : 'pmarker', html: markerSvg(p.type, 22, p) + label, iconSize: [22, 22], iconAnchor: [11, 11] });
 }
 
 function renderPoints() {
@@ -659,8 +661,13 @@ function editPoint(p, isNew = false) {
     <div class="sheet-head"><h2>${isNew ? 'Novo ponto' : 'Ponto'}</h2><button class="x" data-close>✕</button></div>
     <form id="pform">
       <div class="row2">
-        <label>Nome<input name="name" value="${esc(p.name)}" autocomplete="off"></label>
+        <label>Nome<span class="name-row"><button type="button" class="pin-btn" id="pin-btn" aria-label="Mudar o marcador deste ponto"></button><input name="name" value="${esc(p.name)}" autocomplete="off"></span></label>
         <label>Tipo<select name="type">${typeOpts}</select></label>
+      </div>
+      <div class="pin-pick" id="pin-pick" hidden>
+        <div class="pin-colors">${PIN_COLORS.map(c => `<button type="button" data-pc="${c}" style="background:${c}" aria-label="cor ${c}"></button>`).join('')}<label class="pin-custom" aria-label="outra cor">🎨<input type="color" id="pin-color"></label></div>
+        <div class="pin-shapes">${Object.entries(SHAPES).map(([k, v]) => `<button type="button" data-ps="${k}" aria-label="${v}"></button>`).join('')}</div>
+        <button type="button" class="btn small" id="pin-reset">Usar o marcador do tipo</button>
       </div>
       <label>Camada<select name="layer">${S.layers.map(l => `<option value="${l.id}" ${l.id === p.layer ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
       <div class="coords" id="pcoords">${fmtCoords(p.lon, p.lat)}${p.acc != null ? `<br>Precisão ±${Math.round(p.acc)} m` : ''}${p.alt != null ? ` · Alt. ${Math.round(p.alt)} m` : ''}</div>
@@ -679,7 +686,7 @@ function editPoint(p, isNew = false) {
         <input id="st-notes" placeholder="obs." autocomplete="off">
         <button type="button" class="btn small inline" id="st-add">＋</button>
       </div>
-      <div class="row2"><button type="button" class="btn" id="st-clino">📐 Clinômetro</button><button type="button" class="btn" id="st-stereo">🌐 Estereograma</button></div>
+      <div class="row3"><button type="button" class="btn" id="st-clino">📐 Plano (Sn)</button><button type="button" class="btn" id="st-clino-ln">📐 Linha (Ln)</button><button type="button" class="btn" id="st-stereo">🌐 Estereograma</button></div>
       <p class="hint">Planos: azimute de mergulho / mergulho (ex.: 120/35). Linhas: caimento / mergulho (ex.: 045/20).</p>
       <div class="row2">
         <label>Medidas Ln (texto livre)<textarea name="ln" rows="2" placeholder="ex.: 120/35">${esc(p.ln)}</textarea></label>
@@ -707,6 +714,20 @@ function editPoint(p, isNew = false) {
       </div>
     </form>`);
   const f = $('#pform');
+  // Marcador próprio deste ponto (cor e/ou formato), por cima do padrão do tipo.
+  const pin = { color: p.color || '', shape: p.shape || '' };
+  const drawPin = () => {
+    $('#pin-btn').innerHTML = markerSvg(f.type.value, 26, pin);
+    $('#pin-pick').querySelectorAll('[data-ps]').forEach(b => { b.innerHTML = markerSvg(f.type.value, 24, { color: pin.color, shape: b.dataset.ps }); b.classList.toggle('on', (pin.shape || TYPES[f.type.value]?.shape) === b.dataset.ps); });
+    $('#pin-pick').querySelectorAll('[data-pc]').forEach(b => b.classList.toggle('on', (pin.color || TYPES[f.type.value]?.color) === b.dataset.pc));
+  };
+  $('#pin-btn').onclick = () => { $('#pin-pick').hidden = !$('#pin-pick').hidden; };
+  $('#pin-pick').querySelectorAll('[data-pc]').forEach(b => (b.onclick = () => { pin.color = b.dataset.pc; drawPin(); }));
+  $('#pin-pick').querySelectorAll('[data-ps]').forEach(b => (b.onclick = () => { pin.shape = b.dataset.ps; drawPin(); }));
+  $('#pin-color').oninput = e => { pin.color = e.target.value; drawPin(); };
+  $('#pin-reset').onclick = () => { pin.color = ''; pin.shape = ''; drawPin(); };
+  f.type.addEventListener('change', drawPin);
+  drawPin();
   if (isNew && S.settings.naming === 'dia') {
     // Ao trocar o tipo de marcador, o nome automático acompanha (se não foi editado à mão).
     let auto = f.name.value;
@@ -722,8 +743,8 @@ function editPoint(p, isNew = false) {
   bindPhotoSection(p);
   const structs = (p.structures || []).map(x => ({ ...x }));
   bindStructSection(structs);
-  $('#st-stereo').onclick = () => showStereo({ pointId: p.id, list: structs });
-  S.formCtx = { pointId: p.id, list: structs };
+  S.formCtx = { pointId: p.id, list: structs, free: () => ({ sn: f.sn.value, ln: f.ln.value }) };
+  $('#st-stereo').onclick = () => showStereo(S.formCtx);
   $('#st-kind').onchange = e => { S.settings.lastStructKind = e.target.value; };
   $('#use-template').onclick = () => {
     const ta = f.sample;
@@ -749,7 +770,7 @@ function editPoint(p, isNew = false) {
       name: f.name.value.trim() || p.name, type: f.type.value,
       outcropType: f.outcropType.value.trim(), lithology: f.lithology.value.trim(), mineralogy: f.mineralogy.value.trim(),
       ln: f.ln.value.trim(), sn: f.sn.value.trim(), layer: f.layer.value,
-      outcrop: f.outcrop.value, sample: f.sample.value, notes: f.notes.value, structures: structs,
+      outcrop: f.outcrop.value, sample: f.sample.value, notes: f.notes.value, structures: structs, color: pin.color, shape: pin.shape,
     });
     S.settings.defaultType = p.type;
     saveSettings();
@@ -763,9 +784,23 @@ function editPoint(p, isNew = false) {
 
 let gpsMarker, accCircle;
 
+// Sem internet o iPhone às vezes entrega uma posição antiga ou grosseira (por antena/Wi-Fi),
+// longe da real. Essas leituras são ignoradas enquanto houver uma boa e recente.
+function acceptFix(n, o) {
+  if (!o) return true;
+  if (n.t && o.t && n.t < o.t) return false; // leitura mais velha que a atual
+  const age = Math.max(0, (n.t || Date.now()) - (o.t || 0)) / 1000;
+  if (age > 120) return true;
+  if (n.acc > 100 && o.acc <= 50) return false;
+  const d = distance(o.lon, o.lat, n.lon, n.lat);
+  if (n.acc > 30 && d > 2 * n.acc + o.acc + 60 * age) return false; // salto impossível
+  return true;
+}
 function onPosition(pos) {
   const c = pos.coords;
-  S.gps = { lon: c.longitude, lat: c.latitude, acc: c.accuracy, alt: c.altitude, speed: c.speed, gpsHeading: c.heading, t: pos.timestamp };
+  const fix = { lon: c.longitude, lat: c.latitude, acc: c.accuracy, alt: c.altitude, speed: c.speed, gpsHeading: c.heading, t: pos.timestamp };
+  if (!acceptFix(fix, S.gps)) { S.gpsRejected = (S.gpsRejected || 0) + 1; return; }
+  S.gps = fix;
   recordFix(S.gps);
   renderGps();
 }
@@ -994,7 +1029,7 @@ function showPoints() {
   const rows = [...S.points].sort((a, b) => a.created < b.created ? 1 : -1).map(p => {
     const d = g ? distance(g.lon, g.lat, p.lon, p.lat) : null;
     return `<li><div class="li-main" data-pt="${p.id}">
-      <span class="sym">${markerSvg(p.type, 18)}</span>
+      <span class="sym">${markerSvg(p.type, 18, p)}</span>
       <b>${esc(p.name)}</b> <small>${TYPES[p.type]?.label || ''}${d != null ? ` · ${d >= 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m'}` : ''}</small></div>
       <button class="icon" data-goto="${p.id}" title="Navegar até">➜</button></li>`;
   }).join('');
@@ -1659,7 +1694,7 @@ function showCampo() {
   const g = S.gps;
   const pts = sortPointsByName(S.points).map(p => {
     const d = g ? distance(g.lon, g.lat, p.lon, p.lat) : null;
-    return `<li><div class="li-main" data-pt="${p.id}"><span class="sym">${markerSvg(p.type, 18)}</span><b>${esc(p.name)}</b>
+    return `<li><div class="li-main" data-pt="${p.id}"><span class="sym">${markerSvg(p.type, 18, p)}</span><b>${esc(p.name)}</b>
       <small>${esc(TYPES[p.type]?.label || '')}${p.lithology ? ' · ' + esc(p.lithology) : ''}${d != null ? ' · ' + fmtDist(d) : ''}</small></div></li>`;
   }).join('');
   const trs = [...S.tracks].sort((a, b) => (a.created < b.created ? 1 : -1)).map(t => `
@@ -1892,7 +1927,12 @@ function bindStructSection(list) {
     ul.querySelectorAll('[data-sdel]').forEach(b => (b.onclick = () => { list.splice(Number(b.dataset.sdel), 1); draw(); }));
   };
   draw();
-  $('#st-clino').onclick = () => openClino($('#st-kind').value, m => { list.push(m); draw(); });
+  const clinoFor = geom => {
+    const k = $('#st-kind').value;
+    openClino(STRUCT_KINDS[k]?.geom === geom ? k : geom === 'line' ? 'ln' : 'sn', m => { list.push(m); draw(); });
+  };
+  $('#st-clino').onclick = () => clinoFor('plane');
+  $('#st-clino-ln').onclick = () => clinoFor('line');
   $('#st-add').onclick = () => {
     const v = parseStruct($('#st-val').value);
     if (!v) return toast('Digite a medida como 120/35 (azimute/mergulho)');
@@ -1952,6 +1992,7 @@ async function openClino(kind, onSave) {
   el.id = 'clino';
   el.innerHTML = `
     <div class="cl-head"><b>Clinômetro</b><button class="x" id="cl-close">✕</button></div>
+    <div class="cl-seg"><button id="cl-plane">Plano (Sn…)</button><button id="cl-line">Linha (Ln…)</button></div>
     <label class="cl-kind">Medida<select id="cl-kind">${kindOptions(CL.kind)}</select></label>
     <p class="cl-tip" id="cl-tip"></p>
     <div class="cl-level"><svg viewBox="-60 -60 120 120" width="150" height="150"><circle r="56" fill="#0d1626" stroke="#c9ad74" stroke-width="1.5"/><circle r="28" fill="none" stroke="#c9ad74" stroke-opacity=".4"/><path d="M-56 0H56M0-56V56" stroke="#c9ad74" stroke-opacity=".3"/><circle id="cl-bub" r="9" fill="#9ccc65" stroke="#fff" stroke-width="1.5"/></svg></div>
@@ -1967,8 +2008,17 @@ async function openClino(kind, onSave) {
       ? 'Encoste o verso do celular na superfície do plano e espere ficar estável. Leitura: azimute de mergulho / mergulho.'
       : 'Encoste a borda comprida do celular na linha, com o topo do celular apontando para onde a linha desce. Leitura: caimento / mergulho.';
   };
+  const setKind = k => {
+    CL.kind = k; CL.locked = null; CL.buf = []; $('#cl-kind').value = k; tip();
+    const line = STRUCT_KINDS[k].geom === 'line';
+    $('#cl-plane').classList.toggle('on', !line); $('#cl-line').classList.toggle('on', line);
+    renderClino();
+  };
   tip();
-  $('#cl-kind').onchange = e => { CL.kind = e.target.value; CL.locked = null; CL.buf = []; tip(); renderClino(); };
+  $('#cl-kind').onchange = e => setKind(e.target.value);
+  $('#cl-plane').onclick = () => STRUCT_KINDS[CL.kind].geom !== 'plane' && setKind('sn');
+  $('#cl-line').onclick = () => STRUCT_KINDS[CL.kind].geom !== 'line' && setKind('ln');
+  setKind(CL.kind);
   $('#cl-close').onclick = closeClino;
   $('#cl-stereo').onclick = () => showStereo(S.formCtx && $('#pform') ? S.formCtx : null);
   $('#cl-lock').onclick = () => { CL.locked = CL.locked ? null : clinoReading(); renderClino(); };
@@ -2253,8 +2303,18 @@ function stereoItems(src, ctx) {
     if (src.startsWith('layer:') && p.layer !== src.slice(6)) continue;
     const list = ctx && p.id === ctx.pointId ? ctx.list : p.structures || [];
     for (const m of list) out.push({ ...m, point: p.name });
+    // medidas digitadas nos campos de texto livre (ex.: "120/35; 130/40")
+    const fr = ctx && p.id === ctx.pointId ? ctx.free?.() : { sn: p.sn, ln: p.ln };
+    for (const k of ['sn', 'ln']) for (const part of String(fr?.[k] || '').split(/[;\n]+/)) {
+      const v = parseStruct(part.replace(/\(.*?\)/g, ''));
+      if (v) out.push({ kind: k, ...v, point: p.name });
+    }
   }
-  if ((src === 'point' || src === 'all') && ctx && !S.points.some(p => p.id === ctx.pointId)) for (const m of ctx.list) out.push(m);
+  if ((src === 'point' || src === 'all') && ctx && !S.points.some(p => p.id === ctx.pointId)) {
+    for (const m of ctx.list) out.push(m);
+    const fr = ctx.free?.() || {};
+    for (const k of ['sn', 'ln']) for (const part of String(fr[k] || '').split(/[;\n]+/)) { const v = parseStruct(part.replace(/\(.*?\)/g, '')); if (v) out.push({ kind: k, ...v }); }
+  }
   return out.filter(m => m.az !== '' && m.dip !== '' && m.az != null && m.dip != null);
 }
 function showStereo(ctx) {
@@ -2310,7 +2370,7 @@ async function svgToPng(svg, scale) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.15.1';
+const APP_VERSION = '0.16';
 
 // Altura real da tela. No iOS 26, o app aberto pela Tela de Início recebe uma janela mais curta
 // que a tela (falta a altura da barra de status) e corta o que é "fixed" no fim dessa janela.

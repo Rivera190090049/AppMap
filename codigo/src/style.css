@@ -294,3 +294,21 @@ html.ios-gap #mapscreen, html.ios-gap #library, html.ios-gap #sheetwrap, html.io
 .clino #cl-stereo { margin-top: 4px; }
 .sn-kinds .chip input { width: auto; margin: 0; flex: none; }
 .sn-kinds .chip span { flex: none; }
+.name-row { display: flex; gap: 6px; align-items: stretch; }
+.name-row input { flex: 1; min-width: 0; }
+.pin-btn { flex: none; width: 46px; border-radius: 10px; border: 1px solid rgba(201,173,116,.45); background: #22314d; display: grid; place-items: center; padding: 0; }
+.pin-pick { background: #0d1626; border: 1px solid rgba(201,173,116,.35); border-radius: 12px; padding: 10px; margin: 4px 0 10px; }
+.pin-pick[hidden] { display: none; }
+.pin-colors { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.pin-colors button { width: 32px; height: 32px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); padding: 0; }
+.pin-colors button.on { border: 3px solid #e2cda0; box-shadow: 0 0 0 2px #0d1626 inset; }
+.pin-custom { width: 32px; height: 32px; display: grid; place-items: center; margin: 0; font-size: 20px; position: relative; overflow: hidden; }
+.pin-custom input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; }
+.pin-shapes { display: flex; gap: 8px; margin-bottom: 10px; }
+.pin-shapes button { width: 44px; height: 40px; border-radius: 10px; border: 1px solid rgba(201,173,116,.3); background: #22314d; display: grid; place-items: center; padding: 0; }
+.pin-shapes button.on { border: 2px solid #e2cda0; }
+.row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+.row3 .btn { padding-left: 4px; padding-right: 4px; font-size: 14px; }
+.cl-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 0; background: #22314d; border-radius: 12px; padding: 3px; }
+.cl-seg button { border: 0; background: none; color: #f3ecdc; padding: 9px; border-radius: 10px; font-size: 15px; font-weight: 600; }
+.cl-seg button.on { background: #c9ad74; color: #14213a; }

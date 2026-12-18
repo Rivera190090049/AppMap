@@ -30,6 +30,7 @@ export function pointColumns(TYPES) {
     { key: 'observacoes', label: 'Observações', get: p => p.notes },
     { key: 'fotos', label: 'Fotos (visada)', get: p => p._fotos || '' },
     { key: 'marcador', label: 'Marcador', get: p => TYPES[p.type]?.label || p.type },
+    { key: 'cor', label: 'Cor do marcador', get: p => p.color || TYPES[p.type]?.color || '' },
     { key: 'latitude', label: 'Latitude', get: p => Number(p.lat.toFixed(7)) },
     { key: 'longitude', label: 'Longitude', get: p => Number(p.lon.toFixed(7)) },
     { key: 'utm_zona', label: 'Zona UTM', get: (p, u) => `${u.zone}${u.south ? 'S' : 'N'}` },
@@ -98,7 +99,8 @@ export function toKML(points, TYPES, tracks = [], features = []) {
       `<tr><td style="font-weight:bold;vertical-align:top;padding-right:8px">${xmlEsc(c.label)}</td><td>${xmlEsc(values[i]).replace(/\n/g, '<br>')}</td></tr>`).join('');
     const ext = cols.map((c, i) => `<Data name="${c.key}"><displayName>${xmlEsc(c.label)}</displayName><value>${xmlEsc(values[i])}</value></Data>`).join('');
     const imgs = (p._photoFiles || []).map(f => `<div style="margin-top:6px"><img src="${f.file}" width="320"><br>${xmlEsc(f.label)}</div>`).join('');
-    return `<Placemark><name>${xmlEsc(p.name)}</name><styleUrl>#${TYPES[p.type] ? p.type : 'outro'}</styleUrl>` +
+    const own = p.color ? `<Style><IconStyle><color>${colorKml(p.color)}</color><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/paddle/wht-blank.png</href></Icon></IconStyle><LabelStyle><scale>0.9</scale></LabelStyle></Style>` : `<styleUrl>#${TYPES[p.type] ? p.type : 'outro'}</styleUrl>`;
+    return `<Placemark><name>${xmlEsc(p.name)}</name>${own}` +
       `<description><![CDATA[<table>${table.replace(/]]>/g, ']] >')}</table>${imgs}]]></description>` +
       `<ExtendedData>${ext}</ExtendedData>` +
       `<Point><coordinates>${p.lon},${p.lat}${p.alt != null ? ',' + p.alt : ''}</coordinates></Point></Placemark>`;
@@ -194,7 +196,7 @@ export function toXLSX(points, TYPES) {
 <autoFilter ref="A1:${colName(head.length - 1)}${data.length + 1}"/>
 </worksheet>`;
   const sheets = [
-    { name: 'Pontos', head: cols.map(c => c.label), data: rs.map(r => r.values), widths: [8, 26, 18, 18, 45, 22, 22, 28, 30, 45, 30, 12, 12, 12, 9, 10, 10, 10, 10, 18] },
+    { name: 'Pontos', head: cols.map(c => c.label), data: rs.map(r => r.values), widths: [8, 26, 18, 18, 45, 22, 22, 28, 30, 45, 30, 16, 14, 10, 12, 12, 9, 10, 10, 10, 10, 18] },
     { name: 'Estruturas', head: STRUCT_HEAD, data: structRows(points), widths: [8, 20, 8, 10, 14, 10, 12, 12, 30, 26, 12, 12] },
   ];
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -257,7 +259,7 @@ const SHP_NAMES = {
   ponto: 'PONTO', coordenada: 'COORD_UTM', tipo_afloramento: 'TIPO_AFLOR', litologia: 'LITOLOGIA', descricao: 'DESCRICAO',
   medidas_ln: 'MEDIDAS_LN', medidas_sn: 'MEDIDAS_SN', mineralogia: 'MINERALOG', outras_estruturas: 'OUTRAS_EST',
   desc_amostra: 'DESC_AMOST', observacoes: 'OBS', fotos: 'FOTOS', marcador: 'MARCADOR', latitude: 'LAT', longitude: 'LON',
-  utm_zona: 'ZONA_UTM', utm_e: 'UTM_E', utm_n: 'UTM_N', altitude_m: 'ALT_M', precisao_m: 'PRECISAO_M', data: 'DATA',
+  cor: 'COR', utm_zona: 'ZONA_UTM', utm_e: 'UTM_E', utm_n: 'UTM_N', altitude_m: 'ALT_M', precisao_m: 'PRECISAO_M', data: 'DATA',
 };
 const NUMERIC = { latitude: 7, longitude: 7, utm_e: 0, utm_n: 0, altitude_m: 0, precisao_m: 0 };
 export function toShapefile(points, TYPES, tracks = [], features = []) {
