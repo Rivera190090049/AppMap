@@ -273,3 +273,9 @@ html.ios-gap #mapscreen, html.ios-gap #library, html.ios-gap #sheetwrap, html.io
 .cl-btns .btn.on { background: #c9ad74; color: #14213a; }
 #side, #side .add-row, #quick { pointer-events: none; }
 #side button { pointer-events: auto; }
+.ph-img { flex: 1; min-height: 0; position: relative; }
+.ph-img img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.ph-dir { position: absolute; background: #fff; color: #000; border: 2px solid #000; font: 600 18px -apple-system, Helvetica, sans-serif; padding: 1px 6px; }
+.ph-dir.r { transform: translateX(-100%); }
+.ph-dir[hidden] { display: none; }
+.ph-bar { flex-wrap: wrap; }

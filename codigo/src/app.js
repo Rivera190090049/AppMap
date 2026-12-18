@@ -24,7 +24,7 @@ const toKML = (pts, T, trs = [], fts = []) => EX.toKML(withPhotos(pts), T, trs, 
 async function toKMZ(pts, T, trs = [], fts = []) {
   const wp = withPhotos(pts);
   const files = [{ name: 'doc.kml', data: EX.toKML(wp, T, trs, fx(fts)) }];
-  for (const p of wp) for (const f of p._photoFiles) files.push({ name: f.file, data: new Uint8Array(await f.ph.blob.arrayBuffer()) });
+  for (const p of wp) for (const f of p._photoFiles) files.push({ name: f.file, data: new Uint8Array(await (S.settings.photoStamp ? await stampPhoto(f.ph) : f.ph.blob).arrayBuffer()) });
   return makeZip(files, 'application/vnd.google-earth.kmz');
 }
 const blobToDataUrl = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
@@ -74,6 +74,8 @@ const DEFAULT_SETTINGS = {
   coordFmt: 'utm',
   startDate: null,
   showStructs: true,
+  compassAlways: true,
+  photoStamp: true,
 };
 
 const S = {
@@ -571,19 +573,71 @@ function bindPhotoSection(p) {
   $('#ph-in-gal').onchange = onFiles;
 }
 
+// Direções nas bordas esquerda e direita da foto (como nas pranchas de relatório).
+const DIR8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const dir8 = a => DIR8[Math.round((((a % 360) + 360) % 360) / 45) % 8];
+function edgeDirs(az, w, h) {
+  // campo de visão horizontal da câmera principal do iPhone (≈67° deitado, ≈53° em pé)
+  const fov = w >= h ? 67 : 53;
+  return [dir8(az - fov / 2), dir8(az + fov / 2)];
+}
+async function stampPhoto(ph) {
+  if (ph.azimuth == null) return ph.blob;
+  const bmp = await createImageBitmap(ph.blob);
+  const c = document.createElement('canvas');
+  c.width = bmp.width; c.height = bmp.height;
+  const g = c.getContext('2d');
+  g.drawImage(bmp, 0, 0);
+  const [l, r] = edgeDirs(ph.azimuth, c.width, c.height);
+  const fs = Math.round(Math.min(c.width, c.height) * 0.055), pad = Math.round(fs * 0.28), lw = Math.max(2, Math.round(fs * 0.07));
+  g.font = `600 ${fs}px -apple-system, Helvetica, Arial, sans-serif`;
+  g.textBaseline = 'middle';
+  const box = (txt, right) => {
+    const tw = g.measureText(txt).width, bw = tw + pad * 2, bh = fs + pad * 1.4;
+    const x = right ? c.width - bw - lw / 2 : lw / 2, y = lw / 2;
+    g.fillStyle = '#fff'; g.fillRect(x, y, bw, bh);
+    g.strokeStyle = '#000'; g.lineWidth = lw; g.strokeRect(x, y, bw, bh);
+    g.fillStyle = '#000'; g.fillText(txt, x + pad, y + bh / 2 + fs * 0.04);
+  };
+  box(l, false); box(r, true);
+  g.strokeStyle = '#000'; g.lineWidth = lw * 1.5; g.strokeRect(0, 0, c.width, c.height);
+  return new Promise(res => c.toBlob(b => res(b || ph.blob), 'image/jpeg', 0.9));
+}
+
 function showPhoto(ph, p, onChange) {
   const ov = document.createElement('div');
   ov.className = 'ph-view';
-  ov.innerHTML = `<img src="${photoUrl(ph, true)}" alt="">
+  ov.innerHTML = `<div class="ph-img"><img src="${photoUrl(ph, true)}" alt=""><span class="ph-dir l"></span><span class="ph-dir r"></span></div>
     <div class="ph-bar">
       <label>Visada (°)<input type="number" min="0" max="359" step="1" value="${ph.azimuth ?? ''}" id="ph-az"></label>
       <button class="btn small" id="ph-save">Salvar</button>
+      <button class="btn small" id="ph-share">Compartilhar</button>
       <button class="btn small danger" id="ph-del">Excluir</button>
       <button class="btn small" id="ph-close">Fechar</button>
     </div>`;
   document.body.appendChild(ov);
   const close = () => ov.remove();
   ov.querySelector('#ph-close').onclick = close;
+  // Prévia das direções nas bordas, posicionadas sobre a imagem exibida.
+  const img = ov.querySelector('img');
+  const place = () => {
+    const az = ov.querySelector('#ph-az').value;
+    const box = img.getBoundingClientRect(), wrap = img.parentElement.getBoundingClientRect();
+    const k = Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight);
+    const w = img.naturalWidth * k, h = img.naturalHeight * k;
+    const x0 = (box.width - w) / 2 + box.left - wrap.left, y0 = (box.height - h) / 2 + box.top - wrap.top;
+    const [l, r] = az === '' ? ['', ''] : edgeDirs(Number(az), img.naturalWidth, img.naturalHeight);
+    const sl = ov.querySelector('.ph-dir.l'), sr = ov.querySelector('.ph-dir.r');
+    sl.textContent = l; sr.textContent = r; sl.hidden = sr.hidden = !l || !S.settings.photoStamp;
+    sl.style.left = `${x0}px`; sl.style.top = `${y0}px`;
+    sr.style.left = `${x0 + w}px`; sr.style.top = `${y0}px`;
+  };
+  img.onload = place; if (img.complete) place();
+  ov.querySelector('#ph-az').oninput = place;
+  ov.querySelector('#ph-share').onclick = async () => {
+    const blob = S.settings.photoStamp ? await stampPhoto(ph) : ph.blob;
+    shareOrDownload(blob, `${safeName(p.name)}_${fmtAz(ph.azimuth).replace('°', '')}.jpg`);
+  };
   ov.querySelector('#ph-save').onclick = async () => {
     const v = ov.querySelector('#ph-az').value;
     ph.azimuth = v === '' ? null : ((Math.round(parseFloat(v)) % 360) + 360) % 360;
@@ -799,22 +853,49 @@ function onOrientation(e) {
   S.heading = (h + screenAngle + Number(S.settings.declination || 0) + 360) % 360;
   if (!onOrientation.raf) onOrientation.raf = requestAnimationFrame(() => { onOrientation.raf = 0; renderGps(); });
 }
-async function toggleCompass() {
-  const btn = $('#btn-compass');
-  if (btn.classList.contains('on')) {
-    window.removeEventListener('deviceorientation', onOrientation);
-    window.removeEventListener('deviceorientationabsolute', onOrientation);
-    btn.classList.remove('on'); S.heading = null; renderGps(); return;
-  }
+// A bússola fica sempre ligada (opção "compassAlways"). No iPhone a permissão só pode ser
+// pedida num toque: se ainda não foi dada, o primeiro toque em qualquer lugar do app pede.
+function compassListen(on) {
+  const fn = on ? 'addEventListener' : 'removeEventListener';
+  window[fn]('deviceorientation', onOrientation);
+  window[fn]('deviceorientationabsolute', onOrientation);
+  $('#btn-compass').classList.toggle('on', on);
+  if (!on) { S.heading = null; renderGps(); }
+}
+async function enableCompass(fromGesture) {
   try {
     if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
       const r = await DeviceOrientationEvent.requestPermission();
-      if (r !== 'granted') return toast('Permissão da bússola negada');
+      if (r !== 'granted') { if (fromGesture) toast('Permissão da bússola negada'); return false; }
     }
-  } catch (e) { return toast('Bússola indisponível: ' + e.message); }
-  window.addEventListener('deviceorientation', onOrientation);
-  window.addEventListener('deviceorientationabsolute', onOrientation);
-  btn.classList.add('on');
+  } catch (e) {
+    if (fromGesture) toast('Bússola indisponível: ' + e.message);
+    return false;
+  }
+  compassListen(true);
+  return true;
+}
+function compassOnFirstTouch() {
+  const h = async () => {
+    document.removeEventListener('touchend', h, true);
+    document.removeEventListener('click', h, true);
+    if (S.settings.compassAlways && !$('#btn-compass').classList.contains('on')) await enableCompass(false);
+  };
+  document.addEventListener('touchend', h, true);
+  document.addEventListener('click', h, true);
+}
+async function autoCompass() {
+  if (!S.settings.compassAlways) return;
+  if (!(await enableCompass(false))) compassOnFirstTouch();
+}
+async function toggleCompass() {
+  if ($('#btn-compass').classList.contains('on')) {
+    compassListen(false);
+    S.settings.compassAlways = false; saveSettings();
+    toast('Bússola desligada. Toque em 🧭 para ligar de novo');
+    return;
+  }
+  if (await enableCompass(true)) { S.settings.compassAlways = true; saveSettings(); }
 }
 
 // ------------------------------------------------------------------ Mapas (lista / importação)
@@ -1013,6 +1094,8 @@ function showSettings() {
       <label>Declinação magnética (°, oeste negativo)<input name="declination" type="number" step="0.1" value="${s.declination}"></label>
       <p class="hint">Usada para corrigir a direção da bússola do iPhone. Em boa parte do Brasil fica entre −20° e −24°.</p>
       <label class="check"><input type="checkbox" name="showLabels" ${s.showLabels ? 'checked' : ''}> Mostrar nomes dos pontos no mapa</label>
+      <label class="check"><input type="checkbox" name="compassAlways" ${s.compassAlways ? 'checked' : ''}> Bússola sempre ligada (direção no mapa e visada das fotos)</label>
+      <label class="check"><input type="checkbox" name="photoStamp" ${s.photoStamp ? 'checked' : ''}> Marcar nas fotos as direções das bordas (ex.: SW | W), no KMZ e ao compartilhar</label>
       <label>Qualidade dos mapas importados<select name="quality">
         <option value="8000000" ${s.quality == 8000000 ? 'selected' : ''}>Normal (8 MP, mais leve)</option>
         <option value="16000000" ${s.quality == 16000000 ? 'selected' : ''}>Alta (16 MP)</option>
@@ -1028,9 +1111,11 @@ function showSettings() {
     e.preventDefault();
     Object.assign(s, {
       template: f.template.value, prefix: f.prefix.value, naming: f.naming.value, startDate: f.startDate.value || null, counter: Math.max(1, parseInt(f.counter.value) || 1),
-      declination: parseFloat(f.declination.value) || 0, showLabels: f.showLabels.checked, quality: Number(f.quality.value),
+      declination: parseFloat(f.declination.value) || 0, showLabels: f.showLabels.checked, compassAlways: f.compassAlways.checked, photoStamp: f.photoStamp.checked, quality: Number(f.quality.value),
     });
     await saveSettings();
+    if (s.compassAlways && !$('#btn-compass').classList.contains('on')) enableCompass(true);
+    if (!s.compassAlways && $('#btn-compass').classList.contains('on')) compassListen(false);
     renderPoints();
     closeSheet();
     toast('Configurações salvas');
@@ -2121,7 +2206,7 @@ function editFeature(f, isNew = false) {
 
 // ------------------------------------------------------------------ Início
 
-const APP_VERSION = '0.13';
+const APP_VERSION = '0.14';
 
 // Altura real da tela. No iOS 26, o app aberto pela Tela de Início recebe uma janela mais curta
 // que a tela (falta a altura da barra de status) e corta o que é "fixed" no fim dessa janela.
@@ -2192,6 +2277,7 @@ async function init() {
   }
   showLibrary('maps');
   startGps();
+  autoCompass();
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     // Atualização: procura versão nova ao abrir e ao voltar para o app; quando a nova
